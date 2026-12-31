@@ -1,0 +1,20 @@
+{
+  "name": "firmamentum",
+  "version": "0.1.0",
+  "description": "Ada's discipline for JavaScript: checked types, records, lists, contracts, and a user interface that cannot write HTML. No dependencies.",
+  "type": "module",
+  "exports": "./src/index.js",
+  "files": [
+    "src/"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/",
+    "test:browser": "node tools/browser_test.mjs",
+    "fuzz": "FUZZ_RUNS=40000 node --test tests/fuzz.test.js"
+  },
+  "license": "MIT",
+  "private": true
+}

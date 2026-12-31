@@ -1,0 +1,100 @@
+# Firmamentum
+
+Ada's discipline for plain JavaScript, with no dependencies. The name is
+Latin for "support, strength".
+
+Two parts: the reliability library (types, records, lists, contracts) and a
+user interface built on it (`h`, `component`, `mount`).
+
+| Ada                                 | Firmamentum                                  |
+|-------------------------------------|----------------------------------------------|
+| `type Percent is range 0 .. 100`    | `range('Percent', 0, 100)`                    |
+| overflow raises Constraint_Error    | `add`, `sub`, `mul`, `div`, `rem`, `mod` checked |
+| `type U8 is mod 256`                | `modular('U8', 256)`, wrapping, bit operations |
+| `type Colour is (Red, Green, Blue)` | `enumeration('Colour', ['Red', 'Green', 'Blue'])` |
+| `subtype Even is Integer with Dynamic_Predicate` | `subtype('Even', Integer, v => v % 2 === 0)` |
+| record types                        | `record('Point', { X: Integer, Y: Integer })`, frozen values, no field added or lost |
+| `(P with delta Y => 7)`             | `Point.with(p, { Y: 7 })`                     |
+| `Type_Invariant`                    | `record(..., { invariant })`                  |
+| array types                         | `array_type('Row', Index, Natural)`, bounds checked on every read and write |
+| bounded vectors                     | `list_type('Points', Point, { max: 100 })`: frozen arrays, every element checked |
+| `Pre`, `Post`, `'Old`               | `contract(name, { pre, old, post }, body)`    |
+| `pragma Assert`                     | `assert(condition, message)`                  |
+| `-gnata` off                        | `set_contracts(false)`; type checks stay on   |
+
+Rules it keeps everywhere:
+
+- A value is a plain JavaScript value (a number, a string, a frozen object);
+  nothing is wrapped.
+- NaN, the infinities, `-0`, lone surrogates and unsafe integers never get
+  into a value.
+- A predicate, invariant or contract must return exactly `true` or `false`.
+  Anything else is a mistake in the program and raises `Program_Error`.
+- Error messages never run a value's own `toString`.
+- Types, and the values they make, are frozen.
+- Only a type Firmamentum made is a type: an object with `check` and `valid`
+  methods cannot stand in for one.
+
+## The user interface
+
+```js
+const Counter = component('Counter', {
+  props: record('Counter_Props', { Start: Integer }),
+  state: record('Counter_State', { Count: Integer }),
+  init: (p) => Counter.state.make({ Count: p.Start }),
+  messages: { Increment: null, Set: Integer },
+  update: (s, name, payload) =>
+    Counter.state.with(s, { Count: name === 'Increment' ? s.Count + 1 : payload }),
+  view: (p, s, send) =>
+    h('div', null,
+      h('span', null, 'Count: ', s.Count),
+      h('button', { on_click: () => send('Increment') }, '+')),
+});
+mount(Counter, { Start: 0 }, document.getElementById('app'));
+```
+
+- **No HTML text, ever.** Pages are built with `h`; text is always a text
+  node. There is no `innerHTML`, no `script`, `iframe` or `style` element, no
+  `onclick="..."`: only the tags, attributes and events in `ui.js`'s tables.
+- **Addresses** (`href`, `src`, `cite`) go only to http, https, mailto or a
+  relative address, read as a browser reads them; a picture may also be a
+  data: PNG, GIF, JPEG or WebP. A relative address with a colon in its
+  first part is refused too, though harmless: rare, and the careful side.
+  `url_or_nothing` turns a user's bad address into none.
+- `target` adds `rel="noopener noreferrer"`; a button is `type="button"`
+  unless it says otherwise.
+- **State changes only by a declared message**, its payload typed, through
+  `update`. All or nothing: the new state and every view are checked before
+  the page is touched; on failure both stay as they were and the error goes
+  to `on_error`.
+- A message sent while a view is computed is `Program_Error`. More than
+  10,000 messages following from one is a loop, stopped and reported.
+- Fields (`value`, `checked`) show the state, not what was last typed.
+- Keyed children keep their nodes; keys are all or none, never repeated.
+
+### Deploy with a strict policy
+
+Firmamentum needs no inline script, no `eval` and no HTML strings, so serve
+it with a policy that forbids them. JavaScript cannot stop other code on
+the page; the browser can:
+
+```
+Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'self';
+  img-src 'self' data:; style-src 'self'; base-uri 'none'; form-action 'self';
+  frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'
+```
+
+## Tests
+
+- `npm test`: the library and the interface, against a small stand-in DOM.
+- `npm run fuzz`: 40,000 hostile addresses and elements, the addresses judged
+  by the URL standard (Node's parser), not by Firmamentum; and random update
+  sessions, each page compared with one drawn afresh. `FUZZ_SEED` replays.
+- `npm run test:browser`: headless Chromium and Firefox, under the policy
+  above (`style-src 'none'`, `form-action 'none'` there). It first checks the
+  policy is in force, then that Firmamentum causes no report of its own.
+
+
+## Licence
+
+MIT; see LICENSE.
