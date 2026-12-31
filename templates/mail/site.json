@@ -1,0 +1,16 @@
+{
+  "$comment": "The settings of this site. See templates/README.md for every one.",
+  "Title": "Post office",
+  "Tagline": "Letters between the members of this site.",
+  "Welcome": "Write to anyone with an account here. Letters stay on this site: they are not e-mail to the outside world.",
+  "Footer": "Made with Firmamentum.",
+  "Features": [
+    "Mail"
+  ],
+  "Admins": [],
+  "Server": {
+    "Host": "127.0.0.1",
+    "Port": 8000,
+    "Origin": ""
+  }
+}

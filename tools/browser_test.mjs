@@ -12,7 +12,7 @@ import { mkdtemp, rm, access } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { make_server, POLICY } from './server.mjs';
 
@@ -57,6 +57,45 @@ async function own_display() {
   return [`:${number}`, xvfb];
 }
 
+/**
+ * Open URL in the browser NAME: { stop() } (stopping it, and its display).
+ * @param {string} name @param {string} url
+ */
+export async function launch(name, url) {
+  const profile = await mkdtemp(join(tmpdir(), `firmamentum-${name}-`));
+  const [cmd, args, needs = {}] = BROWSERS[name](url, profile);
+  let env = process.env;
+  let display = null;
+  if (needs.display) {
+    const [name_of, xvfb] = await own_display();
+    display = xvfb;
+    env = { ...process.env, DISPLAY: name_of, GDK_BACKEND: 'x11', WAYLAND_DISPLAY: '', XDG_SESSION_TYPE: 'x11',
+      WEBKIT_DISABLE_COMPOSITING_MODE: '1', LIBGL_ALWAYS_SOFTWARE: '1' };
+  }
+  const child = spawn(cmd, args, { env, stdio: process.env.SHOW_BROWSER ? 'inherit' : 'ignore' });
+  return {
+    async stop() {
+      child.kill('SIGTERM');
+      await new Promise((r) => child.once('exit', r).once('error', r));
+      if (display) {
+        display.kill('SIGTERM');
+        await new Promise((r) => display.once('exit', r));
+      }
+      await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    },
+  };
+}
+
+/** Whether the browser NAME, and what it needs, is installed: a list of what is missing. @param {string} name */
+export async function missing(name) {
+  const [cmd, , needs = {}] = BROWSERS[name]('', '');
+  const absent = [];
+  for (const c of [cmd, ...(needs.display ? ['Xvfb'] : [])]) if (!(await installed(c))) absent.push(c);
+  return absent;
+}
+
+export const BROWSER_NAMES = Object.keys(BROWSERS);
+
 async function run(name) {
   let resolve_result;
   const result = new Promise((r) => { resolve_result = r; });
@@ -87,10 +126,13 @@ async function run(name) {
     await new Promise((r) => display.once('exit', r));
   }
   server.close();
-  await rm(profile, { recursive: true, force: true });
+  await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   return got;
 }
 
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) await main();
+
+async function main() {
 let failed = 0;
 const named = process.argv.slice(2);
 for (const name of named.length ? named : Object.keys(BROWSERS)) {
@@ -122,3 +164,4 @@ for (const name of named.length ? named : Object.keys(BROWSERS)) {
   if (got.violations.length) console.log(`  policy reports: ${got.violations.join('; ')}`);
 }
 process.exitCode = failed ? 1 : 0;
+}

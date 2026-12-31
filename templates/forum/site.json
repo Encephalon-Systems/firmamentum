@@ -1,0 +1,33 @@
+{
+  "$comment": "The settings of this site. See templates/README.md for every one.",
+  "Title": "The forum",
+  "Tagline": "Questions, answers and everything between.",
+  "Welcome": "Pick a category to read, or sign in to start a topic.",
+  "Footer": "Made with Firmamentum.",
+  "Features": [
+    "Forum"
+  ],
+  "Admins": [],
+  "Categories": [
+    {
+      "Key": "news",
+      "Title": "News",
+      "About": "What is new here."
+    },
+    {
+      "Key": "help",
+      "Title": "Help",
+      "About": "Ask, and someone will answer."
+    },
+    {
+      "Key": "chat",
+      "Title": "Anything else",
+      "About": "Whatever is on your mind."
+    }
+  ],
+  "Server": {
+    "Host": "127.0.0.1",
+    "Port": 8000,
+    "Origin": ""
+  }
+}

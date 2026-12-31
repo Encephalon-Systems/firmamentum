@@ -1,0 +1,200 @@
+// Accounts and sessions.
+//
+// - A password is kept only as an scrypt hash with its own random salt,
+//   compared in constant time. Signing in to a name that does not exist
+//   costs the same as to one that does, so timing tells nobody which
+//   names are taken.
+// - A session is 32 random bytes, sent as a cookie that scripts cannot read
+//   (HttpOnly) and that other sites cannot make the browser send
+//   (SameSite=Strict). The server keeps only a hash of it, so a copy of the
+//   data folder signs nobody in.
+// - Failed sign-ins are limited: 5 for a name and 30 from one address in a
+//   quarter of an hour.
+
+import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
+import { record, string_type, Time, clock, add, earlier, days } from '../firmamentum/index.js';
+import { Name, Display, Me, Nothing, Sign_Up, Sign_In, New_Password, New_Display, Confirm, Outcome } from '../shared/types.js';
+import { Refusal } from './http.mjs';
+
+const Hex = string_type('Hex', { max: 256, pattern: /[0-9a-f]*/ });
+export const Account = record('Account', {
+  Name,
+  Display,
+  About: { type: string_type('Stored_About', { max: 300 }), default: '' },
+  Salt: Hex,
+  Hash: Hex,
+  Joined: Time,
+});
+const Session = record('Session', { Key: Hex, Name, Expires: Time });
+
+const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+const SESSION_DAYS = 30;
+
+/** The scrypt hash of PASSWORD with SALT, as hex. @param {string} password @param {string} salt */
+function hash_of(password, salt) {
+  return new Promise((resolve, reject) => {
+    scrypt(password.normalize('NFC'), Buffer.from(salt, 'hex'), 64, SCRYPT, (e, key) => (e ? reject(e) : resolve(key.toString('hex'))));
+  });
+}
+
+/** @param {string} token */
+const key_of = (token) => createHash('sha256').update(token).digest('hex');
+
+/**
+ * Accounts over STORE, for a site whose settings are SITE.
+ * @param {any} store @param {any} site @param {{ now?: () => any }} [options]
+ */
+export function accounts(store, site, options = {}) {
+  const now = options.now ?? (() => clock());
+  const people = store.collection('accounts', Account, { max: site.Max_Accounts, key: 'Name' });
+  const sessions = store.collection('sessions', Session, { max: site.Max_Accounts * 5, key: 'Key' });
+  /** @type {((name: string) => void)[]} */
+  const on_gone = [];
+  /** @type {Map<string, { count: number, until: number }>} */
+  const failures = new Map();
+  const dummy_salt = randomBytes(16).toString('hex');
+
+  /** Whether KEY has failed too often lately; with ADD, count one more. @param {string} k @param {number} most @param {boolean} more */
+  function too_many(k, most, more) {
+    const t = now().Milliseconds;
+    let f = failures.get(k);
+    if (f && f.until <= t) f = undefined;
+    if (more) {
+      f = f ? { count: f.count + 1, until: f.until } : { count: 1, until: t + 15 * 60_000 };
+      failures.set(k, f);
+      if (failures.size > 100_000) failures.clear();   //  a flood: forget, rather than run out of memory
+    }
+    return (f?.count ?? 0) >= most;
+  }
+
+  /** The account signed in by the request's cookie, or null. @param {string | undefined} token */
+  function from_cookie(token) {
+    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
+    const s = sessions.get(key_of(token));
+    if (!s) return null;
+    if (earlier(s.Expires, now())) {
+      sessions.remove(s.Key);
+      return null;
+    }
+    return people.get(s.Name) ?? null;
+  }
+
+  /** @param {any} account */
+  const me_of = (account) => (account === null
+    ? Me.make({ Signed_In: false, Name: '', Display: '', Admin: false })
+    : Me.make({ Signed_In: true, Name: account.Name, Display: account.Display, Admin: is_admin(account) }));
+  /** @param {any} account */
+  const is_admin = (account) => account !== null && site.Admins.includes(account.Name);
+
+  /** Start a session for NAME: the cookie's value. @param {string} name */
+  function start(name) {
+    const token = randomBytes(32).toString('base64url');
+    sessions.put(Session.make({ Key: key_of(token), Name: name, Expires: add(now(), days(SESSION_DAYS)) }));
+    return token;
+  }
+  /** End every session of NAME. @param {string} name */
+  function end_all(name) {
+    for (const s of sessions.all()) if (s.Name === name) sessions.remove(s.Key);
+  }
+
+  const done = Outcome.make({ Ok: true, Problem: '' });
+  /** @param {string} problem */
+  const refused = (problem) => Outcome.make({ Ok: false, Problem: problem });
+
+  /** @param {any} api */
+  function install(api) {
+    api.get('/api/account/me', Me, (ctx) => me_of(ctx.me));
+
+    api.post('/api/account/signup', Sign_Up, async (ctx, v) => {
+      if (!site.Open_Sign_Up) return refused('This site is not taking new accounts.');
+      if (too_many(`ip:${ctx.ip}`, 30, false)) return refused('Too many tries. Wait a quarter of an hour.');
+      if (people.get(v.Name)) {
+        too_many(`ip:${ctx.ip}`, 30, true);
+        return refused('That name is taken. Try another.');
+      }
+      if (v.Password.toLowerCase().includes(v.Name)) return refused('The password must not contain the name.');
+      const salt = randomBytes(16).toString('hex');
+      const account = Account.make({ Name: v.Name, Display: v.Display, Salt: salt, Hash: await hash_of(v.Password, salt), Joined: now() });
+      if (people.get(v.Name)) return refused('That name is taken. Try another.');   //  taken while hashing
+      if (!people.put(account)) return refused('This site has as many accounts as it can hold.');
+      ctx.set_session(start(v.Name));
+      return done;
+    });
+
+    api.post('/api/account/login', Sign_In, async (ctx, v) => {
+      if (too_many(`name:${v.Name}`, 5, false) || too_many(`ip:${ctx.ip}`, 30, false)) {
+        return refused('Too many tries. Wait a quarter of an hour.');
+      }
+      const account = people.get(v.Name);
+      const hash = await hash_of(v.Password, account ? account.Salt : dummy_salt);
+      const right = account !== undefined && timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(account.Hash, 'hex'));
+      if (!right) {
+        too_many(`name:${v.Name}`, 5, true);
+        too_many(`ip:${ctx.ip}`, 30, true);
+        return refused('That name and password do not match.');
+      }
+      failures.delete(`name:${v.Name}`);
+      ctx.set_session(start(account.Name));
+      return done;
+    });
+
+    api.post('/api/account/logout', Nothing, (ctx) => {
+      if (ctx.token) sessions.remove(key_of(ctx.token));
+      ctx.set_session(null);
+      return done;
+    });
+
+    api.post('/api/account/display', New_Display, (ctx, v) => {
+      const me = need(ctx);
+      people.put(Account.with(me, { Display: v.Display }));
+      return done;
+    });
+
+    api.post('/api/account/password', New_Password, async (ctx, v) => {
+      const me = need(ctx);
+      if (!(await matches(me, v.Old))) return refused('The present password is not right.');
+      if (v.New.toLowerCase().includes(me.Name)) return refused('The password must not contain the name.');
+      const salt = randomBytes(16).toString('hex');
+      people.put(Account.with(me, { Salt: salt, Hash: await hash_of(v.New, salt) }));
+      end_all(me.Name);            //  every other browser is signed out
+      ctx.set_session(start(me.Name));
+      return done;
+    });
+
+    api.post('/api/account/delete', Confirm, async (ctx, v) => {
+      const me = need(ctx);
+      if (!(await matches(me, v.Password))) return refused('The password is not right.');
+      end_all(me.Name);
+      people.remove(me.Name);
+      for (const f of on_gone) f(me.Name);
+      ctx.set_session(null);
+      return done;
+    });
+  }
+
+  /** @param {any} account @param {string} password */
+  async function matches(account, password) {
+    const hash = await hash_of(password, account.Salt);
+    return timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(account.Hash, 'hex'));
+  }
+
+  /** The signed-in account, or a refusal saying to sign in. @param {any} ctx */
+  function need(ctx) {
+    if (ctx.me === null) throw new Refusal('Sign in first.');
+    return ctx.me;
+  }
+
+  return Object.freeze({
+    install,
+    from_cookie,
+    need,
+    is_admin,
+    /** @param {string} name */
+    get: (name) => people.get(name),
+    /** @param {any} account */
+    put: (account) => people.put(account),
+    /** Call F with a name when its account is deleted. @param {(name: string) => void} f */
+    when_gone: (f) => on_gone.push(f),
+  });
+}
+

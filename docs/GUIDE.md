@@ -10,6 +10,11 @@ WebKit.
 You need a browser, and Node 20 or later for the development server. Nothing
 is installed from npm.
 
+**If you want a site with accounts, comments, a forum, a social network or
+mail, and no code to write**, start from [a template](../templates/) instead.
+The templates are built from what this guide shows, so it is also how to
+change one beyond its settings.
+
 ## Contents
 
 1. [How a Firmamentum site is put together](#1-how-a-firmamentum-site-is-put-together)

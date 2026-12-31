@@ -1,0 +1,123 @@
+// @ts-check
+// Signing in, joining, and one's own account.
+
+import { component, h, form, text_field, string_type } from '../firmamentum/index.js';
+import {
+  Name, Display, Password, Sign_Up, Sign_In, New_Password, New_Display, Confirm, New_About, Nothing,
+} from '../shared/types.js';
+import { app } from './shell.js';
+import { form_page } from './parts.js';
+
+const Typed = string_type('Typed_Secret', { min: 1, max: 200 });
+
+const Sign_In_Form = form('Sign_In_Form', {
+  Name: text_field(string_type('Typed_Sign_In_Name', { min: 1, max: 20 }), { label: 'Name', autocomplete: 'username' }),
+  Password: text_field(Typed, { label: 'Password', input: 'password', autocomplete: 'current-password' }),
+});
+
+const Sign_Up_Form = form('Sign_Up_Form', {
+  Name: text_field(Name, { label: 'Name', autocomplete: 'username', hint: '3 to 20 small letters, digits or _. You sign in with it.',
+    says: 'Name: 3 to 20 small letters, digits or _' }),
+  Display: text_field(Display, { label: 'Name to show', autocomplete: 'nickname', hint: 'What others see. You can change it.' }),
+  Password: text_field(Password, { label: 'Password', input: 'password', autocomplete: 'new-password', hint: 'At least 10 characters.',
+    says: 'Password: at least 10 characters' }),
+});
+
+const Signed_In_Page = form_page('Sign_In_Page', {
+  form: Sign_In_Form,
+  title: 'Sign in',
+  submit_label: 'Sign in',
+  act: (v) => app.act('/api/account/login', Sign_In, Sign_In.make({ Name: v.Name.trim().toLowerCase(), Password: v.Password })),
+  after: async () => {
+    await app.refresh_me();
+    app.go(app.route('Home'));
+  },
+  below: () => (app.site.Open_Sign_Up ? h('p', null, 'New here? ', app.link('Sign_Up', null, 'Join')) : null),
+});
+
+const Join_Page = form_page('Join_Page', {
+  form: Sign_Up_Form,
+  title: 'Join',
+  submit_label: 'Join',
+  act: (v) => app.act('/api/account/signup', Sign_Up, Sign_Up.make({ ...v })),
+  after: async () => {
+    await app.refresh_me();
+    app.go(app.route('Home'));
+  },
+  below: () => h('p', null, 'Already have an account? ', app.link('Sign_In', null, 'Sign in')),
+});
+
+const Display_Form = form('Display_Form', { Display: text_field(Display, { label: 'Name to show' }) });
+const Display_Page = form_page('Display_Part', {
+  form: Display_Form,
+  title: 'The name others see',
+  heading: 'h2',
+  submit_label: 'Save the name',
+  start: () => Display_Form.edit(Display_Form.empty(), Display_Form.Edit.make({ Field: 'Display', Text: app.me.Display })),
+  act: (v) => app.act('/api/account/display', New_Display, New_Display.make({ ...v })),
+  after: () => app.refresh_me(),
+});
+
+const About_Page = form_page('About_Part', {
+  form: form('About_Form', { About: text_field(New_About.field_type('About'), { label: 'About you', multiline: true, optional: true, hint: 'At most 300 characters. Shown on your profile.' }) }),
+  title: 'About you',
+  heading: 'h2',
+  submit_label: 'Save',
+  act: (v) => app.act('/api/social/about', New_About, New_About.make({ About: v.About ?? '' })),
+  after: () => app.reload(),
+});
+
+const Password_Page = form_page('Password_Part', {
+  form: form('Password_Form', {
+    Old: text_field(Typed, { label: 'Present password', input: 'password', autocomplete: 'current-password' }),
+    New: text_field(Password, { label: 'New password', input: 'password', autocomplete: 'new-password', hint: 'At least 10 characters. Every other browser is signed out.',
+      says: 'New password: at least 10 characters' }),
+  }),
+  title: 'Change the password',
+  heading: 'h2',
+  submit_label: 'Change the password',
+  act: (v) => app.act('/api/account/password', New_Password, New_Password.make({ ...v })),
+  after: () => app.reload(),
+});
+
+const Delete_Page = form_page('Delete_Part', {
+  form: form('Delete_Form', { Password: text_field(Typed, { label: 'Password', input: 'password', autocomplete: 'current-password' }) }),
+  title: 'Delete the account',
+  heading: 'h2',
+  intro: () => h('p', null, 'This cannot be undone. What you wrote is taken down with it.'),
+  submit_label: 'Delete my account',
+  act: (v) => app.act('/api/account/delete', Confirm, Confirm.make({ ...v })),
+  after: async () => {
+    await app.refresh_me();
+    app.go(app.route('Home'));
+  },
+});
+
+const Account_Page = component('Account_Page', {
+  props: Nothing,
+  state: Nothing,
+  init: () => Nothing.make({}),
+  messages: {},
+  update: (s) => s,
+  view: () => h('section', { class: 'page account-page' },
+    h('h1', null, 'Your account'),
+    h('p', null, `Signed in as ${app.me.Name}.`),
+    h(Display_Page, {}),
+    app.site.Features.includes('Social') ? h(About_Page, {}) : null,
+    h(Password_Page, {}),
+    h(Delete_Page, {})),
+});
+
+export const account_pages = {
+  routes: ['Sign_In', 'Sign_Up', 'Account'],
+  /** @param {any} route */
+  async load(route) {
+    if (route.Name === 'Account') {
+      if (!app.me.Signed_In) return { ok: false, problem: 'Sign in first.' };
+      return { ok: true, component: Account_Page, props: {} };
+    }
+    if (route.Name === 'Sign_Up' && !app.site.Open_Sign_Up) return { ok: false, problem: 'This site is not taking new accounts.' };
+    return { ok: true, component: route.Name === 'Sign_In' ? Signed_In_Page : Join_Page, props: {} };
+  },
+};
+

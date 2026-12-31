@@ -1,0 +1,135 @@
+# Templates
+
+Five ready-made sites. Copy one, change its words and its look, and run it.
+None of them asks you to write JavaScript.
+
+| Folder      | What it is                                                              |
+|-------------|-------------------------------------------------------------------------|
+| `login/`    | Accounts only: join, sign in and out, change the name or password, delete the account. Start here to build your own pages behind a sign-in. |
+| `comments/` | Comments under any page of your site, like Disqus: replies nested four deep, editing, deleting, an admin who can take anything down. |
+| `forum/`    | Categories, topics, replies in pages of twenty, editing, locking.      |
+| `social/`   | Short posts, profiles, following, likes, a feed of the people you follow. |
+| `mail/`     | Letters between the members of the site: an inbox, a sent folder, replies. |
+
+Each of them has accounts. They are one kit (`kit/`) with five settings
+files, so one site can have several: a forum with comments, say, or a social
+site with mail. Put more than one in `Features`.
+
+## Starting
+
+You need [Node.js](https://nodejs.org/) 22 or later, and nothing else: there
+is nothing to install.
+
+```sh
+node templates/kit/serve.mjs templates/forum
+```
+
+Then open the address it prints (http://127.0.0.1:8000/). To make your own
+site, copy a template's folder anywhere and give that folder instead. The
+kit stays where it is.
+
+## What to change
+
+Three files, and only these:
+
+- **`site.json`**: the words and the settings (below).
+- **`style.css`**: the look. The colours are at the top. The page uses only
+  the class names in it, never a colour or size of its own.
+- **`index.html`**: the frame of the page. Keep its three elements
+  (`site-header`, `site-main`, `site-footer`) and its one script line.
+  Everything else may change. Add any other pages you like, as plain HTML.
+
+### site.json
+
+Everything but `Title` may be left out.
+
+| Setting         | What it does | If left out |
+|-----------------|--------------|-------------|
+| `Title`         | The site's name, in the header and the tab. | (needed) |
+| `Tagline`       | A line under the name on the front page. | none |
+| `Welcome`       | The front page's text. A blank line starts a new paragraph. | none |
+| `Footer`        | The small print at the bottom. | none |
+| `Features`      | Any of `"Comments"`, `"Forum"`, `"Social"`, `"Mail"`. | accounts only |
+| `Open_Sign_Up`  | `false` to stop new accounts. | `true` |
+| `Admins`        | Account names who may take anything down and lock topics. | nobody |
+| `Categories`    | The forum's: `{ "Key": "help", "Title": "Help", "About": "..." }`. Keys are small letters, digits and `-`. | (needed for a forum) |
+| `Limits`        | The longest `Comment`, `Post`, `Forum` post and `Mail` letter, in characters. Only smaller than 5000, 500, 20000 and 50000. | those |
+| `Max_Accounts`  | The most accounts the site will hold. | 10,000 |
+| `Max_Items`     | The most of each kind of thing (comments, posts...). | 100,000 |
+| `Server`        | `Host`, `Port`, and `Origin`: the address visitors use, like `"https://example.org"`. | 127.0.0.1, 8000 |
+
+A setting that is wrong stops the server before it serves anything, and
+says which one.
+
+### Comments on your own pages
+
+Two lines give any page of the site comments: the section where they go,
+named by the page's own thread name, and the script in the head.
+
+```html
+<script type="module" src="/kit/client/embed.js"></script>
+...
+<section data-comments="my-first-post"></section>
+```
+
+`comments/article.html` is a whole example. A thread name is letters,
+digits and `. _ / -`. Each name has its own comments.
+
+## Putting it on the internet
+
+- Run it behind a web server that gives it HTTPS (Caddy, nginx), on a
+  computer of your own or one you rent. Set `Server.Origin` to the
+  `https://` address. The session cookie then becomes `__Host-sid`, sent
+  only over HTTPS, and the server asks browsers to use HTTPS always.
+- Keep the `Host` as `127.0.0.1` so only the web server in front reaches it.
+- **Back up the `data/` folder.** It is the whole site: accounts, posts,
+  letters. It is never served. Its files are JSON, written whole and safely
+  after each change.
+- The limits on sign-in tries and posting count by address. Behind a web
+  server every visitor has the web server's address, so those limits are
+  shared. The per-account limits still hold.
+
+## What it guards against
+
+- **Passwords** are kept only as scrypt hashes, each with its own salt, and
+  compared in constant time. Signing in to a name that does not exist takes
+  as long as to one that does. Five wrong passwords make a name wait a
+  quarter of an hour, and thirty from one address do the same for it.
+- **Sessions** are random, sent as a cookie that page scripts cannot read
+  and other sites cannot make the browser send. Only a hash of each is kept.
+  A new password signs out every other browser.
+- **Other sites** cannot act for a visitor. Every change must come from the
+  site's own pages (its `Origin`) as JSON, which a form elsewhere cannot send.
+- **What anyone sends** is read into its type before anything uses it:
+  every field, every length, every number. The page draws text only as
+  text, so no one can put a script into a comment.
+- **Files**: only the site's own files and the page code are served. Never
+  `site.json`, `data/`, the server's code, a hidden file, or anything
+  outside the folder.
+- **Floods**: a body over 64 KB, a request slower than 15 seconds, or more
+  than 600 requests a minute from one address is refused. Each account may
+  post 20 to 30 times an hour.
+- Every page is served with the strict policy: no inline scripts, no eval,
+  no HTML strings, no framing by other sites.
+
+## What it is not
+
+- **Mail is not e-mail.** Letters go between the accounts of one site.
+  Sending to other servers needs SMTP, a domain with SPF, DKIM and DMARC
+  records, and a good name with the big mail providers, which no template
+  can give.
+- **The store is for a small site**: thousands of accounts, tens of
+  thousands of posts. It keeps everything in memory and writes each
+  collection whole. A bigger site would put a database behind
+  `kit/server/store.mjs`, which the features use through five functions.
+- There is no way yet to reset a forgotten password: it would need e-mail
+  to the outside world (above).
+
+## Tests
+
+- `node --test tests/templates_server.test.js`: the server over real HTTP:
+  accounts, sessions, what it refuses, every feature's rules.
+- `node tools/templates_test.mjs`: each template used in Chromium, Firefox
+  and WebKit as a visitor would. It joins, posts, replies, edits, deletes
+  and writes letters through the page's own forms, using a fresh copy of
+  the template each time.

@@ -14,6 +14,11 @@ of any length drawn a window at a time (`scrolling_rows`), accessibility
 rules checked in every view, and a helper for testing pages in Node
 (`firmamentum/testing`).
 
+**To have a site without writing any JavaScript, start from
+[a template](templates/)**: accounts, comments like Disqus, a forum, a social
+network or mail between members. Copy one, change its `site.json` and
+`style.css`, and run `node templates/kit/serve.mjs <folder>`.
+
 **To build a website with it, read [the guide](docs/GUIDE.md)**. It builds
 [a small notice board](examples/notice-board/) step by step.
 

@@ -1,0 +1,19 @@
+{
+  "$comment": "The settings of this site. See templates/README.md for every one.",
+  "Title": "Talk of the town",
+  "Tagline": "Comments under every page.",
+  "Welcome": "This front page has comments below. To put comments under any other page of this site, see article.html.",
+  "Footer": "Made with Firmamentum.",
+  "Features": [
+    "Comments"
+  ],
+  "Admins": [],
+  "Limits": {
+    "Comment": 3000
+  },
+  "Server": {
+    "Host": "127.0.0.1",
+    "Port": 8000,
+    "Origin": ""
+  }
+}

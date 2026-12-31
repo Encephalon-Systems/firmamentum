@@ -20,7 +20,9 @@
     "mutants": "node tools/mutants.mjs",
     "test:browser": "node tools/browser_test.mjs",
     "fuzz": "FUZZ_RUNS=40000 node --test tests/fuzz.test.js",
-    "serve": "node tools/serve.mjs examples/notice-board"
+    "serve": "node tools/serve.mjs examples/notice-board",
+    "test:templates": "node tools/templates_test.mjs",
+    "serve:template": "node templates/kit/serve.mjs"
   },
   "license": "MIT",
   "private": true

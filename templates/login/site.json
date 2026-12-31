@@ -1,0 +1,15 @@
+{
+  "$comment": "The settings of this site. See templates/README.md for every one.",
+  "Title": "Members",
+  "Tagline": "A place to sign in.",
+  "Welcome": "Welcome. Join to get an account, or sign in if you have one.\n\nPut what your site is for here.",
+  "Footer": "Made with Firmamentum.",
+  "Features": [],
+  "Open_Sign_Up": true,
+  "Admins": [],
+  "Server": {
+    "Host": "127.0.0.1",
+    "Port": 8000,
+    "Origin": ""
+  }
+}

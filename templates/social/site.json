@@ -1,0 +1,19 @@
+{
+  "$comment": "The settings of this site. See templates/README.md for every one.",
+  "Title": "Neighbours",
+  "Tagline": "Short posts from the people you follow.",
+  "Welcome": "Post what you are up to, follow people, like what they say.",
+  "Footer": "Made with Firmamentum.",
+  "Features": [
+    "Social"
+  ],
+  "Admins": [],
+  "Limits": {
+    "Post": 500
+  },
+  "Server": {
+    "Host": "127.0.0.1",
+    "Port": 8000,
+    "Origin": ""
+  }
+}
