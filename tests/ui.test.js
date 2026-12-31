@@ -257,7 +257,7 @@ test('fields show the state, not what was typed', () => {
     messages: { Typed: Text },
     update: (s, _n, v) => Form.state.with(s, { Name: v.toUpperCase() }),
     view: (_p, s, send) => h('form', null,
-      h('input', { value: s.Name, on_input: (e) => send('Typed', e.target.value) })),
+      h('label', null, 'Name ', h('input', { value: s.Name, on_input: (e) => send('Typed', e.target.value) }))),
   });
   const { el, m } = show(Form, {});
   const input = el.find('input');

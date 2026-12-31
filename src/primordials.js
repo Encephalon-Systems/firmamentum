@@ -49,6 +49,15 @@ export const regexp_exec = uncurry(RegExp.prototype.exec);
 export const set_has = uncurry(Set.prototype.has);
 export const map_get = uncurry(Map.prototype.get);
 export const map_has = uncurry(Map.prototype.has);
+export const map_set = uncurry(Map.prototype.set);
+export const set_add = uncurry(Set.prototype.add);
+export const array_join = uncurry(Array.prototype.join);
+export const math_floor = Math.floor;
+export const math_ceil = Math.ceil;
+export const math_max = Math.max;
+export const math_min = Math.min;
+/** The getter of an accessor property, callable with its receiver first. @param {object} proto @param {string} name */
+export const getter = (proto, name) => uncurry(/** @type {Function} */ (/** @type {PropertyDescriptor} */ (Object.getOwnPropertyDescriptor(proto, name)).get));
 export const weak_set_has = uncurry(WeakSet.prototype.has);
 export const weak_set_add = uncurry(WeakSet.prototype.add);
 export const weak_map_get = uncurry(WeakMap.prototype.get);
@@ -58,6 +67,13 @@ export const weak_map_has = uncurry(WeakMap.prototype.has);
 /** Whether RE matches S, by the built-in exec (RE must not be global). @param {RegExp} re @param {string} s */
 export function matches(re, s) {
   return regexp_exec(re, s) !== null;
+}
+
+/** Whether V is a plain object: made by {} or Object.create(null), not an array or a class's. @param {any} v */
+export function is_plain(v) {
+  if (v === null || typeof v !== 'object' || is_array(v)) return false;
+  const proto = get_prototype(v);
+  return proto === OBJECT_PROTOTYPE || proto === null;
 }
 
 /** O's own property Key, or undefined: never one inherited (a polluted prototype's). @param {any} o @param {PropertyKey} key */
@@ -129,7 +145,11 @@ export function lock_builtins() {
     'DataView', 'Intl', 'Proxy', 'Atomics', 'SharedArrayBuffer', 'Uint8Array', 'Int8Array', 'Uint16Array',
     'Int16Array', 'Uint32Array', 'Int32Array', 'Float32Array', 'Float64Array', 'BigInt64Array', 'BigUint64Array',
     'Uint8ClampedArray',
+    // The web's own, which fetching and routing read addresses and replies with.
+    'URL', 'URLSearchParams', 'TextDecoder', 'TextEncoder', 'AbortController', 'AbortSignal',
   ];
+  // Global functions, which have no prototype to freeze: only their names are fixed.
+  const functions = ['decodeURIComponent', 'encodeURIComponent', 'decodeURI', 'encodeURI', 'parseInt', 'parseFloat', 'isNaN', 'isFinite'];
   // The override mistake: a property inherited from a frozen prototype
   // cannot be assigned on an instance either (err.name = 'X' fails), which
   // breaks ordinary code. As SES does, the properties code commonly sets on
@@ -200,7 +220,7 @@ export function lock_builtins() {
   harden(get_prototype(''[Symbol.iterator]()));
   harden(get_prototype(/x/[Symbol.matchAll]('')));
   // The global names themselves cannot be pointed elsewhere.
-  for (const name of names) {
+  for (const name of [...names, ...functions]) {
     const d = own_descriptor(g, name);
     if (d?.configurable) reflect_define(g, name, { ...d, writable: false, configurable: false });
   }

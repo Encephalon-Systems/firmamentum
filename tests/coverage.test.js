@@ -141,8 +141,8 @@ test('checked and selected show the state', () => {
     props: Nothing, state: record('Choices_State', { On: Natural }), init: () => Form.state.make({ On: 1 }),
     messages: { Set: Natural }, update: (s, _n, v) => Form.state.with(s, { On: v }),
     view: (_p, s) => h('form', null,
-      h('input', { type: 'checkbox', checked: s.On === 1 }),
-      h('select', null, h('option', { value: 'a', selected: s.On === 1 }, 'a'), h('option', { value: 'b', selected: s.On === 0 }, 'b'))),
+      h('input', { type: 'checkbox', checked: s.On === 1, 'aria-label': 'On' }),
+      h('select', { 'aria-label': 'Choice' }, h('option', { value: 'a', selected: s.On === 1 }, 'a'), h('option', { value: 'b', selected: s.On === 0 }, 'b'))),
   });
   const { el, m } = show(Form, {});
   const box = el.find('input');
@@ -380,7 +380,7 @@ test('the last few: images, a range-indexed array\'s message, value: true, the d
   A.equal(h('input', { value: true }).attrs.value, true);
   const Field = component('Field', {
     props: Nothing, state: Nothing, init: () => Nothing.make({}), messages: {}, update: (s) => s,
-    view: () => h('input', { value: true }),
+    view: () => h('input', { value: true, 'aria-label': 'Field' }),
   });
   A.equal(show(Field, {}).el.find('input').value, '');
   // The browser's own setInterval, here Node's: started, then stopped.

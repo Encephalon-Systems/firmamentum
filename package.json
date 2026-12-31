@@ -3,7 +3,10 @@
   "version": "0.1.0",
   "description": "Ada's discipline for JavaScript: checked types, records, lists, contracts, and a user interface that cannot write HTML. No dependencies.",
   "type": "module",
-  "exports": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./testing": "./src/testing.js"
+  },
   "files": [
     "src/",
     "docs/"

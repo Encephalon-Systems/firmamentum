@@ -59,6 +59,12 @@ const L = F.list_type('Numbers', F.Natural, { max: 3 });
 const C = F.component('Box', {
   props: P, state: P, init: (p) => p, messages: {}, update: (s) => s, view: () => F.h('p'),
 });
+// The newer parts, made before anything is replaced, as a page would.
+const api = F.fetcher({ allow: ['https://api.example.org/v1/'], fetch: async () => new Response('[]') });
+const Site = F.routes('Tamper_Site', { Home: '/', Post: { path: '/p/:Id', params: { Id: F.Positive } } });
+const Join = F.form('Tamper_Join', { Name: F.text_field(F.string_type('Tamper_Name', { min: 1, max: 9 }), { label: 'Name' }) });
+const memory = Object.create(null);   //  the test's own storage, which tampering cannot reach
+const kept = F.saved('tamper', L, { storage: { getItem: (k) => memory[k] ?? null, setItem: (k, v) => { memory[k] = v; }, removeItem: (k) => { delete memory[k]; } } });
 const doc = new Fake_Document();
 const host = doc.createElement('div');
 const evil_document = { createElement() { throw new Error('the polluted document was used'); } };
@@ -103,6 +109,15 @@ const attempts = [
   tamper('JSON.stringify', JSON, 'stringify', () => { throw new Error('stringify was used'); }),
   pollute('Object.prototype.key', Object.prototype, 'key', () => NaN),
   pollute('Array.prototype[0]', Array.prototype, '0', () => -1),
+  pollute('URL.pathname', URL.prototype, 'pathname', () => '/v1/x'),
+  pollute('URL.username', URL.prototype, 'username', () => ''),
+  pollute('URL.href', URL.prototype, 'href', () => 'https://api.example.org/v1/x'),
+  tamper('Math.floor', Math, 'floor', () => 0),
+  tamper('Math.max', Math, 'max', () => 0),
+  tamper('Array.join', Array.prototype, 'join', () => 'x'),
+  tamper('Set.add', Set.prototype, 'add', function () { return this; }),
+  tamper('Map.set', Map.prototype, 'set', function () { return this; }),
+  tamper('decodeURIComponent', globalThis, 'decodeURIComponent', () => '3'),
 ];
 
 held('a fake type is not a type', () => is_type(Fake_Type) === false);
@@ -137,6 +152,24 @@ held('from_json refuses an unknown field', () => refused(() => F.from_json(P, { 
 held('from_json reads each element', () => refused(() => F.from_json(L, [1, -1]), F.Constraint_Error));
 held('time_of_iso reads the time', () => F.iso(F.time_of_iso('2026-12-31T12:30:00+01:00')) === '2026-12-31T11:30:00.000Z');
 held('a key is only an own key', () => F.h('li').key === undefined && F.h(C, { X: 1, Y: 2 }).key === undefined);
+held('the fetcher reads the address itself, not a replaced getter', () => api.allows('https://api.example.org/v1/..%2Fadmin') === false
+  && api.allows('https://ann@api.example.org/v1/x') === false && api.allows('https://evil.example/') === false
+  && api.allows('https://api.example.org/v1/x') === true);
+held('a route is matched as written', () => Site.match('/p/3').Name === 'Post' && Site.match('/p/x').Name === 'Not_Found'
+  && Site.href(Site.route('Post', { Id: 4 })) === '/p/4' && Site.href(Site.match('//evil.example')) === '/');
+held('a form still refuses what is not filled in', () => Join.read(Join.empty()).ok === false
+  && Join.read(Join.edit(Join.empty(), Join.Edit.make({ Field: 'Name', Text: 'Ann' }))).ok === true);
+held('a window of rows is worked out right', () => {
+  const w = F.visible_rows({ count: 100, row_height: 10, height: 50, scroll: 105 });
+  return w.first === 6 && w.last === 20 && w.before === 60 && w.after === 800;
+});
+held('saved state round trips, and refuses what is damaged', () => {
+  const one = L.make([1, 2]);
+  if (kept.save(one).ok !== true) return false;
+  const back = kept.load();
+  memory.tamper = '{"saved_by":"firmamentum","version":1,"value":[-1]}';
+  return back.ok === true && L.equal(back.value, one) && kept.load().why === 'Damaged';
+});
 held('messages show values without stringify', () => {
   try {
     F.Integer.check('seven');

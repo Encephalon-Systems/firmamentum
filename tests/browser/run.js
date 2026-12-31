@@ -1,7 +1,8 @@
 // Firmamentum against a real DOM, under the strict policy the server sets
 // (tools/browser_test.mjs). Results go back to the server as JSON.
 import {
-  Constraint_Error, record, Integer, string_type, list_type, Natural, h, component, mount, lock_builtins, builtins_locked,
+  Constraint_Error, record, Integer, string_type, list_type, Natural, Positive, h, component, mount, lock_builtins, builtins_locked,
+  form, text_field, checkbox_field, fetcher, saved, routes, follow, scrolling_rows,
 } from '/firmamentum/index.js';
 
 const results = [];
@@ -59,8 +60,14 @@ const from_probes = violations.length;
 
 // Everything from here on, this page's own code and the example site's,
 // runs with the built-ins locked, as a site that calls lock_builtins does.
-lock_builtins();
+let lock_error = null;
+try {
+  lock_builtins();
+} catch (e) {
+  lock_error = e;   //  reported below, rather than stopping the page
+}
 check('lock_builtins locks this browser\'s built-ins', () => {
+  ok(lock_error === null, String(lock_error && lock_error.stack || lock_error));
   ok(builtins_locked());
   let refused = false;
   try {
@@ -121,7 +128,7 @@ check('a field shows the state, not what was typed', () => {
   const Form = component('Form', {
     props: Nothing, state: record('Form_State', { Name: Text }), init: () => Form.state.make({ Name: 'Ada' }),
     messages: { Typed: Text }, update: (s, _n, v) => Form.state.with(s, { Name: v.toUpperCase() }),
-    view: (_p, s, send) => h('div', null, h('input', { value: s.Name, on_input: (e) => send('Typed', e.target.value) })),
+    view: (_p, s, send) => h('div', null, h('input', { value: s.Name, 'aria-label': 'Name', on_input: (e) => send('Typed', e.target.value) })),
   });
   const { host, m } = show(Form, {});
   const input = host.querySelector('input');
@@ -162,6 +169,122 @@ check('unmount empties the host', () => {
   const { host, m } = show(Counter, { Start: 0 });
   m.unmount();
   ok(host.childNodes.length === 0);
+});
+
+// ------------------------------------------------------- the newer parts
+
+const Join = form('Join', {
+  Name: text_field(string_type('Join_Name', { min: 1, max: 20 }), { label: 'Your name' }),
+  Agree: checkbox_field({ label: 'I agree', required: true }),
+});
+const Join_State = record('Join_State', { Draft: Join.Draft, Sent: Natural });
+const Join_Page = component('Join_Page', {
+  props: Nothing, state: Join_State, init: () => Join_State.make({ Draft: Join.empty(), Sent: 0 }),
+  messages: { Edit: Join.Edit, Invalid: null, Submit: Join.Value },
+  update: (s, m, p) => (m === 'Edit' ? Join_State.with(s, { Draft: Join.edit(s.Draft, p) })
+    : m === 'Invalid' ? Join_State.with(s, { Draft: Join.tried(s.Draft) }) : Join_State.with(s, { Sent: s.Sent + 1 })),
+  view: (_p, s, send) => h('section', null, Join.view(s.Draft, { edit: (e) => send('Edit', e), invalid: () => send('Invalid'), submit: (v) => send('Submit', v) })),
+});
+
+check('a form sends nothing until every field passes, with real events', () => {
+  const { host, m } = show(Join_Page, {});
+  host.querySelector('button[type=submit]').click();
+  ok(m.state().Sent === 0 && host.querySelectorAll('.field-error').length === 2, host.innerHTML);
+  ok(location.pathname.endsWith('/index.html'), 'the browser did not send the form itself');
+  const name = host.querySelector('#join-name');
+  name.value = 'Ann';
+  name.dispatchEvent(new Event('input', { bubbles: true }));
+  host.querySelector('#join-agree').click();
+  ok(host.querySelector('#join-agree').checked === true);
+  host.querySelector('button[type=submit]').click();
+  ok(m.state().Sent === 1, `sent ${m.state().Sent}`);
+  ok(host.querySelectorAll('.field-error').length === 0);
+  ok(host.querySelector('label[for=join-name]').control === name, 'the label names its field');
+});
+
+check('lengths go through the style, which the policy allows', () => {
+  const Box = component('Sized', {
+    props: Nothing, state: Nothing, init: () => Nothing.make({}), messages: {}, update: (s) => s,
+    view: () => h('div', { height_px: 37 }),
+  });
+  const { host } = show(Box, {});
+  ok(host.firstChild.style.height === '37px', host.firstChild.style.height);
+  ok(!host.firstChild.hasAttribute('style') || host.firstChild.getAttribute('style').includes('37px'));
+});
+
+check('a long list draws a window of its rows and follows the scroll', () => {
+  const N = 50_000;
+  const Rows = component('Rows', {
+    props: Nothing, state: record('Rows_State', { Scroll: Natural }), init: () => Rows.state.make({ Scroll: 0 }),
+    messages: { Scrolled: Natural }, update: (_s, _m, t) => Rows.state.make({ Scroll: t }),
+    view: (_p, s, send) => scrolling_rows({
+      count: N, row_height: 20, height: 100, scroll: s.Scroll, on_scroll: (t) => send('Scrolled', t),
+      row: (i) => h('li', { key: i, class: 'row' }, `Row ${i}`), attributes: { class: 'rows' },
+    }),
+  });
+  const { host, m } = show(Rows, {});
+  const box = host.querySelector('ul');
+  box.style.setProperty('height', '100px');
+  box.style.setProperty('overflow', 'auto');
+  box.style.setProperty('margin', '0');
+  box.style.setProperty('padding', '0');
+  for (const li of host.querySelectorAll('li')) li.style.setProperty('height', '20px');
+  ok(host.querySelectorAll('li.row').length < 20, `${host.querySelectorAll('li.row').length} rows drawn`);
+  box.scrollTop = 200_000;
+  box.dispatchEvent(new Event('scroll'));
+  ok(m.state().Scroll > 0, 'the scroll was sent');
+  ok(host.querySelector('li.row').textContent !== 'Row 0', host.querySelector('li.row').textContent);
+});
+
+const Board_Notice = record('Board_Notice', { Id: Natural, Title: string_type('Board_Title', { max: 40 }) });
+const Board_Notices = list_type('Board_Notices', Board_Notice, { max: 10 });
+const api = fetcher({ allow: [`${location.origin}/tests/browser/`], timeout_ms: 5000 });
+const fetched = await api.get('notices.json', Board_Notices);
+const refused = await api.get('/firmamentum/index.js', Board_Notices);
+const elsewhere = await api.get('https://example.org/', Board_Notices);
+check('fetching: an allowed reply is a checked value, others are refused', () => {
+  ok(fetched.ok === true && fetched.value[1].Title === 'Second', JSON.stringify(fetched));
+  ok(refused.ok === false && refused.error.Kind === 'Refused', JSON.stringify(refused));
+  ok(elsewhere.ok === false && elsewhere.error.Kind === 'Refused');
+});
+
+check('saved state round trips through localStorage', () => {
+  const kept = saved('firmamentum-test.notices', Board_Notices);
+  ok(kept.save(fetched.value).ok === true);
+  const back = kept.load();
+  ok(back.ok === true && Board_Notices.equal(back.value, fetched.value));
+  localStorage.setItem('firmamentum-test.notices', '{"saved_by":"firmamentum","version":1,"value":[{"Id":-1,"Title":"x"}]}');
+  ok(kept.load().why === 'Damaged');
+  ok(kept.forget().ok === true && kept.load().why === 'Missing');
+});
+
+const Site = routes('Test_Site', { Home: '/', Post: { path: '/posts/:Id', params: { Id: Positive } } });
+const seen_routes = [];
+const router = follow(Site, (r) => seen_routes.push(Site.href(r)), { hash: true });
+router.go(Site.route('Post', { Id: 7 }));
+await new Promise((r) => setTimeout(r, 100));
+location.hash = '#/posts/0';
+await new Promise((r) => setTimeout(r, 100));
+router.stop();
+history.replaceState(null, '', location.pathname);
+check('routes follow the address, and a bad one is Not_Found', () => {
+  ok(seen_routes[0] === '/' && seen_routes[1] === '/posts/7' && seen_routes[2] === '/posts/0', JSON.stringify(seen_routes));
+  ok(Site.match('/posts/0').Name === 'Not_Found');
+});
+
+check('a name that would shadow the document or a form is refused here too', () => {
+  let refused = 0;
+  for (const [tag, attrs] of [['img', { name: 'title', alt: 'x' }], ['img', { id: 'cookie', alt: 'x' }], ['form', { name: 'body' }], ['input', { name: 'action', 'aria-label': 'x' }]]) {
+    try {
+      h(tag, attrs);
+    } catch (e) {
+      if (e instanceof Constraint_Error) refused++;
+    }
+  }
+  ok(refused === 4, `${refused} of 4 refused`);
+  ok(h('h1', { id: 'title' }, 'x').tag === 'h1', 'a heading may be called title');
+  ok(h('input', { name: 'title', 'aria-label': 'Title' }).tag === 'input', 'and a field');
+  ok(document.createElement === Document.prototype.createElement);
 });
 
 check('nothing on the page can run code', () => {

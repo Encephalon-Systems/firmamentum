@@ -174,7 +174,7 @@ test('boolean attributes are written empty', () => {
 });
 
 test('a field with no value keeps what it has', () => {
-  const { el } = show(plain('No_Value', () => h('input', { type: 'text' })));
+  const { el } = show(plain('No_Value', () => h('input', { type: 'text', 'aria-label': 'Field' })));
   A.equal(el.find('input').value, '', 'not the word undefined');
 });
 
@@ -183,7 +183,7 @@ test('textarea and select show the state', () => {
     props: Nothing, state: record('Text_Form_State', { T: string_type('Form_Text') }),
     init: () => Form.state.make({ T: 'a' }), messages: { Set: string_type('Form_Text_In') },
     update: (s, _n, v) => Form.state.with(s, { T: v }),
-    view: (_p, s) => h('form', null, h('textarea', { value: s.T }), h('select', { value: s.T }, h('option', { value: 'a' }, 'a'), h('option', { value: 'b' }, 'b'))),
+    view: (_p, s) => h('form', null, h('textarea', { value: s.T, 'aria-label': 'Text' }), h('select', { value: s.T, 'aria-label': 'Choice' }, h('option', { value: 'a' }, 'a'), h('option', { value: 'b' }, 'b'))),
   });
   const { el, m } = show(Form);
   const ta = el.find('textarea');

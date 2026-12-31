@@ -6,6 +6,14 @@ Latin for "support, strength".
 Two parts: the reliability library (types, records, lists, time, contracts)
 and a user interface built on it (`h`, `component`, `mount`).
 
+Beyond the basics it has forms that check every field before anything is
+sent (`form`), requests only to the addresses you allow, read into your
+types (`fetcher`), routes for a page that changes its address (`routes`,
+`follow`), values kept between visits and read back checked (`saved`), lists
+of any length drawn a window at a time (`scrolling_rows`), accessibility
+rules checked in every view, and a helper for testing pages in Node
+(`firmamentum/testing`).
+
 **To build a website with it, read [the guide](docs/GUIDE.md)**. It builds
 [a small notice board](examples/notice-board/) step by step.
 
@@ -87,6 +95,12 @@ mount(Counter, { Start: 0 }, document.getElementById('app'));
 - `format_time` and `format_ago` ("5 minutes ago") in the reader's language,
   refusing an invalid date, language or zone.
 - Keyed children keep their nodes; keys are all or none, never repeated.
+- **Every view is checked for accessibility** as it is drawn: pictures need
+  `alt`, buttons and links a name, fields a label; headings may not skip a
+  level, and no `id` is used twice. No `id` or `name` may shadow the page's
+  own (`<img name="createElement">`, `<input name="submit">`: DOM clobbering).
+- Lengths (`height_px`, `width_px`) go through the element's style object,
+  which the policy allows, never as a `style` attribute.
 
 ### Deploy with a strict policy
 
@@ -103,8 +117,8 @@ Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'sel
 ## Tests
 
 - `npm test`: the library and the interface, against a small stand-in DOM;
-  and 31 guards checked with 30 built-ins replaced after loading, then again
-  with them locked.
+  and 36 guards checked with 39 built-ins replaced after loading (the URL
+  getters among them), then again with them locked.
 - `npm run coverage`: the same, failing unless every line, branch and
   function of `src/` is run.
 - `npm run mutants`: plants about 700 faults in `src/`, one at a time (a

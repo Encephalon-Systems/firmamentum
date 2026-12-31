@@ -27,8 +27,7 @@ import { Time, Interval, clock } from './time.js';
 import {
   freeze, is_frozen, get_prototype, own_keys, object_create, has_own, is_array, is_finite, OBJECT_PROTOTYPE,
   string_slice, string_char_code_at, string_is_well_formed, set_has, weak_set_has, weak_set_add,
-  matches, own, ascii_lower, push_own,
-} from './primordials.js';
+  matches, own, ascii_lower, push_own, map_has, map_get, set_add, map_set } from './primordials.js';
 
 // --------------------------------------------------------------- the tables
 
@@ -57,6 +56,11 @@ const ATTRIBUTES = new Set([
 
 // Attributes whose value is an address.
 const URL_ATTRIBUTES = new Set(['href', 'src', 'cite']);
+
+// Lengths set through the element's style (never a style attribute, which
+// a strict Content-Security-Policy refuses): a number of pixels, 0 to
+// 10,000,000. A long list's spacers need them (windows.js).
+const STYLE_LENGTHS = new Map([['height_px', 'height'], ['width_px', 'width']]);
 
 // Attributes kept as live properties, so that the page shows the state
 // and not what the user last typed (a controlled field).
@@ -268,6 +272,10 @@ function check_key(key, where) {
  * @returns {string | boolean}
  */
 function attribute_value(tag, name, v) {
+  if (map_has(STYLE_LENGTHS, name)) {
+    if (typeof v !== 'number' || !(v >= 0 && v <= 10_000_000)) throw new Constraint_Error(`<${tag}>: ${name} must be a number of pixels from 0 to 10000000, not ${shown(v)}`);
+    return '' + v;
+  }
   if (!(set_has(ATTRIBUTES, name) || matches(DATA_NAME, name) || matches(ARIA_NAME, name))) {
     throw new Program_Error(`<${tag}>: no attribute ${name}`);
   }
@@ -288,8 +296,65 @@ function attribute_value(tag, name, v) {
     throw new Constraint_Error(`<${tag}>: ${name} ${shown(s)} is not an address a page may use`);
   }
   if (name === 'target' && !matches(TARGET, s)) throw new Constraint_Error(`<${tag}>: no target ${shown(s)}`);
+  if ((name === 'id' || name === 'name') && clobbers(tag, name, s)) {
+    throw new Constraint_Error(`<${tag}>: the ${name} ${shown(s)} is a name the page itself uses (document.${s}, a form's ${s}): pick another`);
+  }
   return s;
 }
+
+// DOM clobbering: an element's name (or id) becomes a property of the
+// document (<img name=createElement> replaces document.createElement) and
+// of the form it is in (<input name=appendChild>), and these two let it
+// shadow their own methods, the ones the page and Firmamentum call. Such a
+// name is refused. (The window's named elements never shadow what it has,
+// so an id like "top" is fine.)
+
+// The names that matter wherever Firmamentum runs, a browser or not.
+// Every node's, which both a document and a form have.
+const NODE_NAMES = [
+  'appendChild', 'insertBefore', 'removeChild', 'replaceChild', 'setAttribute', 'getAttribute', 'removeAttribute',
+  'hasAttribute', 'addEventListener', 'removeEventListener', 'dispatchEvent', 'firstChild', 'lastChild',
+  'nextSibling', 'parentNode', 'childNodes', 'ownerDocument', 'nodeName', 'nodeType', 'style', 'attributes',
+  'children', 'querySelector', 'querySelectorAll', 'constructor', 'prototype', 'toString', 'valueOf',
+  'hasOwnProperty', 'isPrototypeOf', '__proto__',
+];
+const DOCUMENT_NAMES = new Set([...NODE_NAMES,
+  'createElement', 'createTextNode', 'getElementById', 'location', 'cookie', 'domain', 'body', 'head',
+  'documentElement', 'defaultView', 'forms', 'images', 'links', 'scripts']);
+const FORM_NAMES = new Set([...NODE_NAMES,
+  'elements', 'length', 'action', 'method', 'submit', 'reset', 'requestSubmit', 'checkValidity', 'reportValidity',
+  'encoding', 'enctype', 'target', 'noValidate', 'acceptCharset']);
+// Which elements a browser lets shadow: on the document, a named img,
+// form, embed, object or iframe, and an img, embed or object by its id; on
+// a form, any of its controls by name or id.
+const DOCUMENT_BY_NAME = new Set(['img', 'form', 'embed', 'object', 'iframe']);
+const DOCUMENT_BY_ID = new Set(['img', 'embed', 'object']);
+const FORM_CONTROLS = new Set(['input', 'button', 'select', 'textarea', 'fieldset', 'output', 'object', 'img']);
+
+// A form also has every property an element has (title, id, lang...):
+// shadowing those is harmless and the names are ordinary field names, so on
+// a form only the list counts. The document's own are checked in full.
+/** What a page's names could shadow: its document. @param {any} doc @returns {object[]} */
+export function page_objects(doc) {
+  return doc === undefined ? [] : [doc];
+}
+const PAGE_OBJECTS = page_objects(globalThis.document);   //  worked out once, as Firmamentum loads
+
+/**
+ * Whether a TAG whose ATTRIBUTE (id or name) is S would shadow something
+ * the page uses: a name on the list, or one the page's document or forms
+ * have, where the browser lets that element shadow them.
+ * @param {string} tag @param {string} attribute @param {string} s @param {object[]} [objects]
+ */
+export function clobbers(tag, attribute, s, objects = PAGE_OBJECTS) {
+  const on_document = set_has(attribute === 'name' ? DOCUMENT_BY_NAME : DOCUMENT_BY_ID, tag);
+  const on_form = set_has(FORM_CONTROLS, tag);
+  if (on_form && set_has(FORM_NAMES, s)) return true;
+  if (!on_document) return false;
+  if (set_has(DOCUMENT_NAMES, s)) return true;
+  return objects.length > 0 && s in objects[0];
+}
+
 
 const DATA_NAME = /^data-[a-z][a-z0-9-]*$/;
 const ARIA_NAME = /^aria-[a-z]+$/;
@@ -435,7 +500,97 @@ function render_view(c, props, state, send, rt) {
   if (root === null || typeof root !== 'object' || !(root.kind === ELEMENT || root.kind === COMPONENT) || !is_frozen(root)) {
     throw new Program_Error(`${c.name}: view must return one element or component, not ${shown(root)}`);
   }
+  audit(root, c.name);
   return root;
+}
+
+// ------------------------------------------------------------ accessibility
+//
+// Every view is checked before it reaches the page, as its attributes are:
+// a page some people cannot use is refused like one that is unsafe.
+//
+// * A picture has alt text (alt: '' for one that only decorates).
+// * A button, and a link, have a name: text, a picture's alt text,
+//   aria-label, aria-labelledby or title.
+// * A form field has a label: a <label> round it, or a <label for> its id
+//   in the same view, or aria-label, aria-labelledby or title.
+// * Headings do not skip a level going down (an <h4> straight after an
+//   <h2>), within a view.
+// * No id is used twice in a view.
+
+const UNLABELLED_INPUTS = new Set(['hidden', 'submit', 'reset', 'button', 'image']);
+
+/** Whether a node, or anything in it, gives it a name. @param {any} v */
+function named(v) {
+  if (v.kind === TEXT) return !blank(v.text);
+  if (v.kind === COMPONENT) return true;   //  what it shows is checked by its own view
+  const a = v.attrs;
+  if (v.tag === 'img') return typeof a.alt === 'string' && !blank(a.alt);
+  for (let i = 0; v.children[i] !== undefined; i++) if (named(v.children[i])) return true;
+  return false;
+}
+
+/** Whether S is empty or only spaces. @param {string} s */
+function blank(s) {
+  for (let i = 0; s[i] !== undefined; i++) {
+    const c = string_char_code_at(s, i);
+    if (!(c === 32 || c === 9 || c === 10 || c === 12 || c === 13 || c === 0xa0)) return false;
+  }
+  return true;
+}
+
+/** Whether attributes A name the element themselves. @param {any} a */
+function self_named(a) {
+  return (typeof a['aria-label'] === 'string' && !blank(a['aria-label']))
+    || (typeof a['aria-labelledby'] === 'string' && !blank(a['aria-labelledby']))
+    || (typeof a.title === 'string' && !blank(a.title));
+}
+
+/** @param {any} root @param {string} where */
+function audit(root, where) {
+  const ids = new Set();
+  const label_for = new Set();
+  /** @type {{ id: string, tag: string }[]} */
+  const wanting = [];
+  let heading = 0;
+  /** @param {any} v @param {boolean} in_label */
+  const walk = (v, in_label) => {
+    if (v.kind !== ELEMENT) return;
+    const a = v.attrs;
+    const tag = v.tag;
+    if (typeof a.id === 'string') {
+      if (set_has(ids, a.id)) throw new Program_Error(`${where}: the id ${shown(a.id)} is used twice`);
+      set_add(ids, a.id);
+    }
+    if (tag.length === 2 && tag[0] === 'h' && tag[1] >= '1' && tag[1] <= '6') {
+      const level = string_char_code_at(tag, 1) - 48;
+      if (heading > 0 && level > heading + 1) throw new Program_Error(`${where}: <${tag}> after <h${heading}> skips a level`);
+      heading = level;
+    }
+    if (tag === 'img' && typeof a.alt !== 'string') {
+      throw new Program_Error(`${where}: <img> needs alt text (alt: '' for a picture that only decorates)`);
+    }
+    if ((tag === 'button' || (tag === 'a' && a.href !== undefined)) && !self_named(a) && !named(v)) {
+      throw new Program_Error(`${where}: <${tag}> needs a name: text, aria-label or title`);
+    }
+    if (tag === 'label' && typeof a.for === 'string') set_add(label_for, a.for);
+    const type = typeof a.type === 'string' ? ascii_lower(a.type) : 'text';
+    if (tag === 'input' && (type === 'submit' || type === 'reset' || type === 'button')) {
+      if (!self_named(a) && !(typeof a.value === 'string' && !blank(a.value))) throw new Program_Error(`${where}: <input type=${type}> needs a value or aria-label`);
+    } else if (tag === 'input' && type === 'image') {
+      if (!(typeof a.alt === 'string' && !blank(a.alt)) && !self_named(a)) throw new Program_Error(`${where}: <input type=image> needs alt text`);
+    } else if ((tag === 'input' && !set_has(UNLABELLED_INPUTS, type)) || tag === 'select' || tag === 'textarea') {
+      if (!in_label && !self_named(a)) {
+        if (typeof a.id !== 'string') throw new Program_Error(`${where}: <${tag}> needs a label: a <label> round it, an id a <label for> names, or aria-label`);
+        push_own(wanting, { id: a.id, tag });
+      }
+    }
+    for (let i = 0; v.children[i] !== undefined; i++) walk(v.children[i], in_label || tag === 'label');
+  };
+  walk(root, false);
+  for (let i = 0; i < wanting.length; i++) {
+    if (!set_has(label_for, wanting[i].id)) throw new Program_Error(`${where}: <${wanting[i].tag} id=${wanting[i].id}> has no <label for=${wanting[i].id}> in the same view`);
+  }
 }
 
 /**
@@ -454,13 +609,13 @@ function pair_children(olds, news, rt, depth, tag) {
   if (keyed !== news.length) throw new Program_Error(`<${tag}>: either every child has a key or none does`);
   const seen = new Set();
   for (const n of news) {
-    if (seen.has(n.key)) throw new Program_Error(`<${tag}>: the key ${shown(n.key)} is used twice`);
-    seen.add(n.key);
+    if (set_has(seen, n.key)) throw new Program_Error(`<${tag}>: the key ${shown(n.key)} is used twice`);
+    set_add(seen, n.key);
   }
   /** @type {Map<any, Instance>} */
   const by_key = new Map();
-  for (const o of olds) if (o.key !== undefined) by_key.set(o.key, o);
-  return news.map((n) => resolve(by_key.get(n.key) ?? null, n, rt, depth + 1));
+  for (const o of olds) if (o.key !== undefined) map_set(by_key, o.key, o);
+  return news.map((n) => resolve(map_get(by_key, n.key) ?? null, n, rt, depth + 1));
 }
 
 // --------------------------------------------------------------- committing
@@ -508,7 +663,7 @@ function commit(p, rt) {
   const kids = /** @type {Plan[]} */ (p.children).map((c) => commit(c, rt));
   const kept = new Set(kids);
   for (const o of olds) {
-    if (!kept.has(o)) {
+    if (!set_has(kept, o)) {
       if (o.node.parentNode === inst.node) inst.node.removeChild(o.node);
       retire(o);
     }
@@ -538,12 +693,15 @@ function set_attributes(inst, attrs) {
   const node = inst.node;
   const old = inst.attrs;
   for (const name of Object.keys(old)) {
-    if (!(name in attrs) || attrs[name] === false) node.removeAttribute(name);
+    if (!(name in attrs) || attrs[name] === false) {
+      if (map_has(STYLE_LENGTHS, name)) node.style.removeProperty(map_get(STYLE_LENGTHS, name));
+      else node.removeAttribute(name);
+    }
   }
   for (const [name, value] of Object.entries(attrs)) {
-    if (value === false) continue;
-    const s = value === true ? '' : value;
-    if (old[name] !== value) node.setAttribute(name, s);
+    if (value === false || old[name] === value) continue;
+    if (map_has(STYLE_LENGTHS, name)) node.style.setProperty(map_get(STYLE_LENGTHS, name), `${value}px`);
+    else node.setAttribute(name, value === true ? '' : value);
   }
   inst.attrs = attrs;
 }

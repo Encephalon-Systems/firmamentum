@@ -4,7 +4,7 @@
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { is_type } from './brand.js';
 import { Time, time_of_iso } from './time.js';
-import { is_array, get_prototype, own_keys, object_create, push_own, OBJECT_PROTOTYPE } from './primordials.js';
+import { is_array, get_prototype, own_keys, object_create, push_own, json_stringify, OBJECT_PROTOTYPE } from './primordials.js';
 
 /** Whether record type T has a field Name. @param {any} t @param {string} name */
 function has_field(t, name) {
@@ -81,7 +81,61 @@ export function from_json(type, data, where = type?.name ?? 'value') {
       if (!is_array(data)) throw new Constraint_Error(`${where}: ${shown(data)} is not a list`);
       return at(where, () => type.make(each(data, (e, i) => from_json(type.element, e, `${where}[${i}]`))));
     }
+    case 'optional':
+      return data === null ? null : from_json(type.base, data, where);
+    case 'route': {
+      if (!is_plain(data)) throw new Constraint_Error(`${where}: ${shown(data)} is not an object`);
+      const keys = own_keys(/** @type {object} */ (data));
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i] !== 'Name' && keys[i] !== 'Params') throw new Constraint_Error(`${where}: no field ${String(keys[i])}`);
+      }
+      const d = /** @type {any} */ (data);
+      const params_type = at(`${where}.Name`, () => type.params_of(d.Name));
+      return type.make(d.Name, from_json(params_type, d.Params, `${where}.Params`));
+    }
     default:
       return at(where, () => type.check(data));
   }
+}
+
+// ----------------------------------------------------------------- to JSON
+
+/**
+ * VALUE, of TYPE, as JSON text that from_json(TYPE, JSON.parse(text))
+ * makes back into an equal value: records as objects, lists and arrays as
+ * lists of their elements. A value that is not of the type is
+ * Constraint_Error.
+ * @param {any} type
+ * @param {unknown} value
+ */
+export function to_json(type, value) {
+  if (!is_type(type)) throw new Program_Error('to_json takes a type Firmamentum made');
+  return json_stringify(plain_of(type, type.check(value)));
+}
+
+/** @param {any} type @param {any} v @returns {any} */
+function plain_of(type, v) {
+  switch (type.kind) {
+    case 'record': {
+      const out = object_create(null);
+      for (let i = 0; t_field(type, i) !== undefined; i++) {
+        const f = t_field(type, i);
+        out[f] = plain_of(type.field_type(f), v[f]);
+      }
+      return out;
+    }
+    case 'list':
+      return each(v, (e) => plain_of(type.element, e));
+    case 'array':
+      return each(v.to_list(), (e) => plain_of(type.element, e));
+    case 'optional':
+      return v === null ? null : plain_of(type.base, v);
+    default:
+      return v;
+  }
+}
+
+/** @param {any} t @param {number} i */
+function t_field(t, i) {
+  return t.fields[i];
 }

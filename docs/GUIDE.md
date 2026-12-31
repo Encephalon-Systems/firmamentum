@@ -21,9 +21,12 @@ is installed from npm.
 7. [Data from the server](#7-data-from-the-server)
 8. [Time: clocks and "how long ago"](#8-time-clocks-and-how-long-ago)
 9. [More than one page](#9-more-than-one-page)
+   - [Keeping things between visits](#keeping-things-between-visits)
+   - [Long lists](#long-lists)
 10. [Style](#10-style)
 11. [Running it while you work](#11-running-it-while-you-work)
 12. [Testing](#12-testing)
+    - [Accessibility checks](#accessibility-checks)
 13. [Putting it on the web](#13-putting-it-on-the-web)
 14. [When something goes wrong](#14-when-something-goes-wrong)
 15. [Before you go live](#15-before-you-go-live)
@@ -285,89 +288,103 @@ h('article', null,
 ## 6. Forms
 
 A form has two kinds of value: **what was typed**, which can be anything,
-and **what's valid**, which is a notice. Keep them apart. What's typed gets a
-loose type, so the visitor can type freely. It's checked against the real
-types only when they press Post, and the message they see says what's wrong.
+and **what's valid**, which is checked. `form` keeps them apart for you. It
+holds the typing as a draft, reads the draft against your types only when
+the visitor submits, and draws every field with its label, hint and
+message.
 
 ```js
-const Typed = string_type('Typed', { max: 2000 });   // anything, up to a length
+import { form, text_field, number_field, choice_field, checkbox_field } from './firmamentum/index.js';
 
-function post(state) {
-  const title = state.Draft_Title.trim();
-  const body = state.Draft_Body.trim();
-  if (!Title.valid(title)) {
-    return State.with(state, { Problem: title === '' ? 'A notice needs a title.' : 'A title is at most 80 characters.' });
-  }
-  if (!Body.valid(body)) {
-    return State.with(state, { Problem: body === '' ? 'A notice needs some text.' : 'A notice is at most 500 characters.' });
-  }
-  const id = state.Notices.reduce((most, n) => Math.max(most, n.Id), -1) + 1;
-  const notice = Notice.make({ Id: id, Title: title, Body: body, Posted: clock() });
-  return State.with(state, {
-    Notices: Notices.append(state.Notices, notice), Draft_Title: '', Draft_Body: '', Problem: '',
-  });
-}
+const Join = form('Join', {
+  Name:  text_field(Name, { label: 'Your name', autocomplete: 'name' }),
+  Email: text_field(Email, { label: 'E-mail', input: 'email', says: 'Give an e-mail address' }),
+  Age:   number_field(Age, { label: 'Age', optional: true, hint: 'From 13' }),
+  Plan:  choice_field(Plan, { label: 'Plan', labels: { Paid: 'Paid (£2 a month)' } }),
+  Agree: checkbox_field({ label: 'I agree to the rules', required: true }),
+});
 ```
 
-The fields themselves:
+The component keeps the draft in its state and sends three messages:
 
 ```js
-h('form', { class: 'post', on_submit: (e) => { e.preventDefault(); send('Post'); } },
-  h('label', { for: 'notice-title' }, 'Title'),
-  h('input', {
-    id: 'notice-title', value: state.Draft_Title, maxlength: 80,
-    on_input: (e) => send('Edit_Title', e.target.value.slice(0, 2000)),
-  }),
-  problem ? h('p', { class: 'problem', role: 'alert' }, state.Problem) : null,
-  h('button', { type: 'submit' }, 'Post'))
+const State = record('Join_State', { Draft: Join.Draft });
+
+export const Join_Page = component('Join_Page', {
+  props: None, state: State,
+  init: () => State.make({ Draft: Join.empty() }),
+  messages: { Edit: Join.Edit, Invalid: null, Submit: Join.Value },
+  update(state, name, value) {
+    if (name === 'Edit') return State.with(state, { Draft: Join.edit(state.Draft, value) });
+    if (name === 'Invalid') return State.with(state, { Draft: Join.tried(state.Draft) });
+    save_member(value);   // a Join.Value: every field checked
+    return State.make({ Draft: Join.empty() });
+  },
+  view: (_props, state, send) => Join.view(state.Draft, {
+    edit: (e) => send('Edit', e), invalid: () => send('Invalid'), submit: (v) => send('Submit', v),
+  }, { submit_label: 'Join' }),
+});
 ```
 
-- **`value` comes from the state.** The field always shows the state, never
-  stale typing. That's how the form empties itself after posting.
-- **Every field gets a `label`** whose `for` names the field's `id`.
-- **`role: 'alert'`** makes screen readers announce the problem, and
-  `aria-invalid` marks the field it's about.
-- **`e.preventDefault()`** keeps the browser from sending the form itself.
-  The policy forbids it anyway.
-- **`.slice(0, 2000)`** keeps what's typed within `Typed`, so a pasted novel
-  is cut short rather than refused.
-- **`maxlength` and `required` in the HTML** help the visitor. They protect
-  nothing: the checks in `post` do.
+- **Nothing is sent until every field passes.** The first Submit with a
+  mistake marks the draft as tried. From then on each field shows what's
+  wrong with it ("Your name: it is needed", "Age: is not a whole number").
+- **Each field is labelled, and its hint and message are tied to it**
+  (`aria-describedby`, `aria-invalid`, `role="alert"`), so screen readers
+  read them.
+- **The browser never sends the form itself.** It has `novalidate`, and
+  Submit is handled in the page.
+- **`says`** replaces the message with your own words. **`optional`** lets a
+  field be empty (its value is then `null`).
+- **`busy: true`** in the view's options disables Submit while a request is
+  on its way.
+
 
 ## 7. Data from the server
 
 **Never trust what arrives.** A server's reply might be broken, out of date,
-or not from your server at all. `from_json(type, data)` turns JSON into
-checked values all the way down. It refuses the whole reply if any part
-doesn't fit, and names the part:
+or not from your server at all. `fetcher` makes requests only to the
+addresses you allow. It checks the reply's status, kind and size, then reads
+it into your type all the way down. It never throws: every request gives
+either `{ ok: true, value }` or `{ ok: false, error }`.
 
 ```js
-export function start_board(element, url = 'notices.json') {
+import { fetcher } from './firmamentum/index.js';
+
+const api = fetcher({ allow: ['https://example.org/api/'] });
+
+export async function start_board(element) {
   const board = mount(Board, {}, element);
-  fetch(url, { headers: { Accept: 'application/json' } })
-    .then((reply) => {
-      if (!reply.ok) throw new Error(`the server answered ${reply.status}`);
-      return reply.json();
-    })
-    .then((data) => board.send('Loaded', from_json(Notices, data)))
-    .catch((e) => {
-      console.error(e);
-      board.send('Failed', 'The notices could not be read. Try again later.');
-    });
+  const reply = await api.get('/api/notices', Notices);
+  if (reply.ok) board.send('Loaded', reply.value);
+  else board.send('Failed', 'The notices could not be read. Try again later.');
   return board;
 }
+
+// Sending: the value is checked against its type before it goes.
+const sent = await api.send('POST', '/api/notices', Notice, notice, Notice);
 ```
 
+- **`allow`** lists what may be fetched. An origin, or an address ending in
+  `/`, allows everything under it. Any other address allows only itself.
+  Addresses with a user name, and escaped dots or slashes (`..%2F`), are
+  refused.
+- **A reply is refused** if it is redirected, isn't JSON, is larger than
+  `max_bytes` (1 MB by default) or takes longer than `timeout_ms` (10 s).
+  The error says which: its `Kind` is `Refused`, `Timed_Out`, `Too_Large`,
+  `Network`, `Status`, `Not_Json` or `Wrong_Shape`.
+- **Cookies are not sent** unless you say `credentials: 'same-origin'` or
+  `'include'`.
 - **Field names must match exactly.** A field the type doesn't have (even
   `__proto__`) is refused, and so is a missing one.
 - **A `Time` may arrive as ISO 8601 text with its zone**:
-  `"2026-12-31T09:00:00Z"` or `"2026-12-31T04:00:00-05:00"`. Text without a
-  zone, or a date that doesn't exist (`2026-02-30`), is refused, never
-  guessed.
+  `"2026-12-31T09:00:00Z"`. Text without a zone, or a date that doesn't
+  exist (`2026-02-30`), is refused, never guessed.
 - **Show the visitor a plain message** and keep the details for the console.
-  The technical error means nothing to them.
-- **`fetch` happens outside the component.** The reply comes back as a
-  message, so loading, showing and failing are all just states.
+
+`from_json(type, data)` and `to_json(type, value)` are there for data that
+arrives by other routes.
+
 
 ## 8. Time: clocks and "how long ago"
 
@@ -428,29 +445,69 @@ second. Tick no faster than the page needs.
 
 ## 9. More than one page
 
-Use one HTML file per page. Links between them are ordinary links
-(`h('a', { href: 'about.html' }, 'About')`), and each page starts only the
-components it needs. Parts every page shares, like the header, are
-components in a shared module:
+**Separate HTML files** are the simplest way. Links between them are
+ordinary links, and each page starts only the components it needs. Content
+that doesn't change can be plain HTML.
+
+**For a single page that changes its address**, list the routes:
 
 ```js
-// site.js
-export const Page = enumeration('Page', ['Home', 'About']);
+import { routes, follow } from './firmamentum/index.js';
 
-export function start_header(element, current) {
-  return mount(Header, { Current: current }, element);
-}
+const Site = routes('Site', {
+  Home: '/',
+  Post: { path: '/posts/:Id', params: { Id: Positive } },
+  Tag:  { path: '/tags/:Word', params: { Word: Tag_Word } },
+});
+
+const router = follow(Site, (route) => app.set_props({ Route: route }));
+router.link(Site.route('Post', { Id: 7 }), {}, 'Read the post');   // an <a> that changes the page in place
+router.go(Site.route('Home'));
 ```
+
+- **A route is a value.** `Site.match('/posts/7')` gives `Post` with
+  `Id => 7`. An address that fits no route, or whose parameters don't fit
+  their types (`/posts/0`, `/posts/x`), is `Not_Found`, which you show as a
+  "not found" page.
+- **Links are made from routes**, so they can't point at a page that doesn't
+  exist. A modified click (Ctrl, a middle click) still opens a new tab.
+- **`{ hash: true }`** keeps the route after a `#`, for a site of plain files
+  with no server rules.
+
+## Keeping things between visits
+
+`saved` keeps a value in the browser's local storage, and reads it back
+checked:
 
 ```js
-// about.js
-import { start_header } from './site.js';
-start_header(document.getElementById('header'), 'About');
+const settings = saved('my-site.settings', Settings, { version: 2 });
+settings.save(value);                 // { ok: true } or { ok: false, why: 'Full' | 'Unavailable' }
+const back = settings.load();         // { ok: true, value } or { ok: false, why }
+if (!back.ok) use_defaults();         // Missing, Stale (an older version), Damaged ...
 ```
 
-**Content that doesn't change can be plain HTML.** The about page is just
-HTML with the header drawn into it. Use Firmamentum only for the parts that
-change.
+What is stored is the visitor's to change. A value that doesn't fit the type
+comes back as `Damaged`, never as a value. Raise `version` when the type
+changes, and older saves come back as `Stale`.
+
+## Long lists
+
+A list of thousands of rows is drawn a window at a time. Only the rows in
+view are on the page, and spacers stand in for the rest:
+
+```js
+view: (_p, state, send) => scrolling_rows({
+  count: state.Notices.length, row_height: 48, height: 480, scroll: state.Scroll,
+  on_scroll: (top) => send('Scrolled', top),
+  row: (i) => h('li', { key: state.Notices[i].Id }, state.Notices[i].Title),
+  attributes: { class: 'notices' },
+})
+```
+
+Give the box the same `height` in CSS, with `overflow: auto`, and every row
+the same height. `visible_rows` works out the window alone, for a layout of
+your own.
+
 
 ## 10. Style
 
@@ -484,24 +541,53 @@ modules from `file://` addresses.
 without a browser:
 
 ```js
-import { Board } from './board.js';
-
 const s0 = Board.init({});
 const s1 = Board.update(s0, 'Edit_Title', 'Lost keys');
-const s2 = Board.update(s1, 'Post', undefined);
-assert.equal(s2.Problem, 'A notice needs some text.');
+assert.equal(Board.update(s1, 'Post', undefined).Problem, 'A notice needs some text.');
 ```
 
-For the page itself, there are two options:
+**`firmamentum/testing`** draws a component on a stand-in page in Node and
+lets a test use it as a visitor would:
 
-- **The stand-in DOM in `tests/fake_dom.js`.** It mounts components without a
-  browser and counts every change made to the page. `tests/time.test.js`
-  shows how to pass `mount` a clock you move by hand
-  (`{ timers: { set_interval, clear_interval, now } }`), so timer tests are
-  instant and exact.
-- **Real browsers.** `tests/browser/example_checks.js` drives this example as
-  a visitor would: clicking, typing, waiting for the clock. Run it with
-  `npm run test:browser`.
+```js
+import { render } from 'firmamentum/testing';   // or './firmamentum/testing.js'
+
+const page = render(Join_Page, {}, { now: 0 });
+page.type(page.by_label('Your name'), 'Ann');
+page.tick(page.by_label('I agree to the rules'));
+page.click(page.by_text('Join'));             // a submit button submits its form
+assert.equal(page.find_all('.field-error').length, 1);
+page.advance(60_000);                          // time moves only when told
+```
+
+It finds elements with `find(selector)`, `find_all`, `by_label` and
+`by_text`. It acts with `click`, `type`, `tick`, `choose`, `submit` and
+`scroll`, and reads with `text_of`, `html` and `state`. Errors are kept in
+`page.errors`.
+
+**Real browsers.** `tests/browser/` drives Firmamentum and the example in
+Chromium, Firefox and WebKit under the strict policy:
+`npm run test:browser`.
+
+## Accessibility checks
+
+Every view is checked as it is drawn, and a view that breaks a rule is
+refused, as a type error is:
+
+- a picture needs `alt`;
+- a button, or a link with an `href`, needs a name (text, an `aria-label`,
+  a picture's `alt`);
+- a field needs a label: one around it, one whose `for` names its `id`, or
+  an `aria-label`;
+- headings may not skip a level going down (`h2` to `h4`);
+- no `id` is used twice;
+- no `id` or `name` may shadow what the page itself uses
+  (`<img name="createElement">`, `<input name="submit">`).
+
+These catch what can be seen in the page's structure. Colour contrast,
+keyboard order and how a screen reader actually sounds still need a person
+to check.
+
 
 ## 13. Putting it on the web
 
@@ -612,8 +698,9 @@ mount(Board, {}, element, { on_error: (e) => console.error('board:', e) });
       storage) goes through `from_json` or a type's `check` before it's
       used.
 - [ ] Addresses visitors give you go through `url_or_nothing`.
-- [ ] Every form field has a `label`, and problems are shown with
-      `role: 'alert'`.
+- [ ] Forms are made with `form`, and requests with a `fetcher` whose
+      `allow` lists only your own addresses.
+- [ ] What is kept between visits goes through `saved`, with a `version`.
 - [ ] Nothing is inline: no `<script>` with code in it, no `style=`, no
       `on…=` in the HTML files.
 - [ ] Firmamentum is loaded from one address on every page.
@@ -648,6 +735,17 @@ format_time(t, { date, time, locale, zone })  format_ago(t, now, { locale })
 
 // Contracts
 contract(name, { pre, old, post }, body)  assert(condition, message)  set_contracts(on)
+
+// Forms
+form(name, fields) -> { Value, Draft, Edit, empty, edit, tried, read, view }
+text_field(type, opts)  number_field(type, opts)  date_field(opts)  choice_field(enum, opts)  checkbox_field(opts)
+
+// Outside the page
+fetcher({ allow, timeout_ms, max_bytes, credentials }) -> { get(url, type), send(method, url, type, value, reply_type), allows }
+saved(key, type, { version }) -> { load, save, forget }
+routes(name, table) -> { Route, match, route, href }   follow(site, on_route, { hash }) -> { go, link, current, stop }
+visible_rows({ count, row_height, height, scroll })   scrolling_rows({ ..., row, on_scroll, tag })
+to_json(type, value)
 
 // Pages
 h(tag, attributes, ...children)   h(Component, props)
