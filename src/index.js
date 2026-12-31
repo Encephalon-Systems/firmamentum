@@ -11,4 +11,9 @@ export {
   Integer, Natural, Positive, Boolean, Float, String_Type,
 } from './scalars.js';
 export { record, array_type, list_type } from './records.js';
+export { from_json } from './json.js';
+export {
+  Time, Duration, Milliseconds, Interval, time_of, time_of_date, time_of_iso, iso, clock,
+  add, subtract, difference, earlier, seconds, minutes, hours, days, format_time, format_ago,
+} from './time.js';
 export { h, component, mount, safe_url, url_or_nothing } from './ui.js';

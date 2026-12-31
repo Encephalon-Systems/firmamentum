@@ -3,8 +3,11 @@
 Ada's discipline for plain JavaScript, with no dependencies. The name is
 Latin for "support, strength".
 
-Two parts: the reliability library (types, records, lists, contracts) and a
-user interface built on it (`h`, `component`, `mount`).
+Two parts: the reliability library (types, records, lists, time, contracts)
+and a user interface built on it (`h`, `component`, `mount`).
+
+**To build a website with it, read [the guide](docs/GUIDE.md)**. It builds
+[a small notice board](examples/notice-board/) step by step.
 
 | Ada                                 | Firmamentum                                  |
 |-------------------------------------|----------------------------------------------|
@@ -18,6 +21,8 @@ user interface built on it (`h`, `component`, `mount`).
 | `Type_Invariant`                    | `record(..., { invariant })`                  |
 | array types                         | `array_type('Row', Index, Natural)`, bounds checked on every read and write |
 | bounded vectors                     | `list_type('Points', Point, { max: 100 })`: frozen arrays, every element checked |
+| `Ada.Calendar`                      | `Time` and `Duration`, different types: `add(t, d)`, `difference(a, b)`; no Time + Time |
+| reading data from outside           | `from_json(Notices, data)`: records and lists made and checked all the way down |
 | `Pre`, `Post`, `'Old`               | `contract(name, { pre, old, post }, body)`    |
 | `pragma Assert`                     | `assert(condition, message)`                  |
 | `-gnata` off                        | `set_contracts(false)`; type checks stay on   |
@@ -70,6 +75,11 @@ mount(Counter, { Start: 0 }, document.getElementById('app'));
 - A message sent while a view is computed is `Program_Error`. More than
   10,000 messages following from one is a loop, stopped and reported.
 - Fields (`value`, `checked`) show the state, not what was last typed.
+- Timers belong to components (`every: { Tick: 1000 }`): started when the
+  component is shown, always stopped when it goes.
+- `mount` returns `send`, so a server's reply arrives as a checked message.
+- `format_time` and `format_ago` ("5 minutes ago") in the reader's language,
+  refusing an invalid date, language or zone.
 - Keyed children keep their nodes; keys are all or none, never repeated.
 
 ### Deploy with a strict policy
@@ -92,7 +102,10 @@ Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'sel
   sessions, each page compared with one drawn afresh. `FUZZ_SEED` replays.
 - `npm run test:browser`: headless Chromium and Firefox, under the policy
   above (`style-src 'none'`, `form-action 'none'` there). It first checks the
-  policy is in force, then that Firmamentum causes no report of its own.
+  policy is in force, then drives the library and the example site as a
+  visitor would, then checks that nothing caused a report of its own.
+- `npm run serve`: the example site at http://127.0.0.1:8000/, with the
+  strict policy.
 
 
 ## Licence

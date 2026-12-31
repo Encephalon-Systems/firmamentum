@@ -1,0 +1,22 @@
+/* Firmamentum writes no style attributes: the look is all here, by class. */
+:root { --ink: #1d2433; --muted: #5a6478; --line: #d6dbe4; --accent: #1f4e8c; --bad: #a3261f; --ground: #f7f8fa; }
+* { box-sizing: border-box; }
+body { margin: 0; font: 16px/1.5 system-ui, sans-serif; color: var(--ink); background: var(--ground); }
+.site-header { display: flex; align-items: center; gap: 1.5rem; padding: 0.75rem 1.5rem; background: var(--accent); color: white; }
+.site-header a { color: white; text-decoration: none; }
+.site-name { font-weight: 700; font-size: 1.1rem; }
+.site-header nav { display: flex; gap: 1rem; flex: 1; }
+.site-header nav a[aria-current="page"] { text-decoration: underline; text-underline-offset: 0.3em; }
+.clock { font-variant-numeric: tabular-nums; }
+main { max-width: 42rem; margin: 2rem auto; padding: 0 1.5rem; }
+.notices { list-style: none; padding: 0; }
+.notices article { background: white; border: 1px solid var(--line); border-radius: 6px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
+.notices h2 { margin: 0 0 0.25rem; font-size: 1.15rem; }
+.posted { color: var(--muted); font-size: 0.9rem; margin: 0.5rem 0 0; }
+.post { display: grid; gap: 0.4rem; background: white; border: 1px solid var(--line); border-radius: 6px; padding: 1rem 1.25rem; }
+.post h2 { margin: 0 0 0.5rem; font-size: 1.1rem; }
+.post input, .post textarea { font: inherit; padding: 0.4rem 0.5rem; border: 1px solid var(--line); border-radius: 4px; }
+.post [aria-invalid="true"] { border-color: var(--bad); }
+.post button { justify-self: start; font: inherit; padding: 0.4rem 1.2rem; background: var(--accent); color: white; border: 0; border-radius: 4px; cursor: pointer; }
+.problem { color: var(--bad); }
+footer { text-align: center; color: var(--muted); font-size: 0.85rem; padding: 2rem; }

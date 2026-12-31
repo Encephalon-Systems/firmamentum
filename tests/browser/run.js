@@ -2,7 +2,7 @@
 // (tools/browser_test.mjs). Results go back to the server as JSON.
 import {
   Constraint_Error, record, Integer, string_type, list_type, Natural, h, component, mount,
-} from '/src/index.js';
+} from '/firmamentum/index.js';
 
 const results = [];
 const violations = [];
@@ -154,11 +154,13 @@ check('nothing on the page can run code', () => {
   }
 });
 
+// The example site, driven as a reader would.
+await import('./example_checks.js').then((m) => m.run(check, ok));
+
 // Give any late policy report a moment, then send the results.
-setTimeout(() => {
-  check('the probes were reported, and nothing else', () => {
-    ok(from_probes >= 1, 'the policy reported nothing for the probes: is it in force?');
-    ok(violations.length === from_probes, violations.slice(from_probes).join('; '));
-  });
-  fetch('/result', { method: 'POST', body: JSON.stringify({ agent: navigator.userAgent, results, violations }) });
-}, 300);
+await new Promise((r) => setTimeout(r, 300));
+check('the probes were reported, and nothing else', () => {
+  ok(from_probes >= 1, 'the policy reported nothing for the probes: is it in force?');
+  ok(violations.length === from_probes, violations.slice(from_probes).join('; '));
+});
+fetch('/result', { method: 'POST', body: JSON.stringify({ agent: navigator.userAgent, results, violations }) });

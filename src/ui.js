@@ -23,6 +23,7 @@
 
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { is_type } from './brand.js';
+import { Time, Interval, clock } from './time.js';
 
 // --------------------------------------------------------------- the tables
 
@@ -245,16 +246,20 @@ const COMPONENTS = new WeakSet();
  *   messages  { Name: payload type, or null for none }: what can change it
  *   update    (state, name, payload, props) => the new state
  *   view      (props, state, send) => one element or component
+ *   every     optional: { Name: milliseconds }, a message sent that often
+ *             while the component is on the page, its payload the Time
+ *             (if its type is Time) or none. The timer starts when the
+ *             component is shown and always stops when it goes.
  * send (name, payload) is how a handler asks for a change.
  * @param {string} name
  * @param {{ props: any, state: any, init: Function, messages: Record<string, any>,
- *           update: Function, view: Function }} spec
+ *           update: Function, view: Function, every?: Record<string, number> }} spec
  */
 export function component(name, spec) {
   if (typeof name !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new Program_Error(`a component's name must be an Ada identifier`);
   if (!is_plain(spec)) throw new Program_Error(`${name}: the spec must be a plain object`);
   for (const k of Object.keys(spec)) {
-    if (!['props', 'state', 'init', 'messages', 'update', 'view'].includes(k)) throw new Program_Error(`${name}: no part ${k}`);
+    if (!['props', 'state', 'init', 'messages', 'update', 'view', 'every'].includes(k)) throw new Program_Error(`${name}: no part ${k}`);
   }
   for (const k of ['props', 'state']) {
     if (!is_type(spec[k]) || spec[k].kind !== 'record') throw new Program_Error(`${name}: ${k} must be a record type`);
@@ -267,9 +272,18 @@ export function component(name, spec) {
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(m)) throw new Program_Error(`${name}: ${m} is not a message name`);
     if (t !== null && !is_type(t)) throw new Program_Error(`${name}.${m}: the payload must be a type or null`);
   }
+  const every = spec.every ?? {};
+  if (!is_plain(every)) throw new Program_Error(`${name}: every must be a plain object`);
+  for (const [m, ms] of Object.entries(every)) {
+    if (!Object.hasOwn(spec.messages, m)) throw new Program_Error(`${name}: every names ${m}, which is not a message`);
+    const t = spec.messages[m];
+    if (t !== null && t !== Time) throw new Program_Error(`${name}.${m}: a timed message carries the Time or nothing`);
+    if (!Interval.valid(ms)) throw new Program_Error(`${name}.${m}: every ${shown(ms)} ms: an interval is a whole number from 16 ms`);
+  }
   const c = Object.freeze({
     kind: 'component', name, props: spec.props, state: spec.state, init: spec.init,
     messages: Object.freeze({ ...spec.messages }), update: spec.update, view: spec.view,
+    every: Object.freeze({ ...every }),
   });
   COMPONENTS.add(c);
   return c;
@@ -392,6 +406,7 @@ function commit(p, rt) {
   if (p.kind === COMPONENT) {
     /** @type {any} */
     const inst = p.old ?? p.fresh;
+    if (!p.old) start_timers(inst, rt);
     inst.alive = true;
     inst.props = p.vnode.props;
     inst.state = p.state;
@@ -498,9 +513,32 @@ function set_events(inst, events, rt) {
   }
 }
 
-/** A node gone from the page: its components can no longer be sent to. @param {Instance} inst */
+/**
+ * A component's timers, from when it is shown. Each tick is a message like
+ * any other: checked, all or nothing, its error to on_error.
+ * @param {any} inst
+ * @param {Runtime} rt
+ */
+function start_timers(inst, rt) {
+  const c = inst.component;
+  inst.timers = [];
+  for (const [m, ms] of Object.entries(c.every)) {
+    const tick = () => {
+      if (!inst.alive) return;
+      rt.guard(() => inst.send(m, c.messages[m] === Time ? clock(rt.timers.now) : undefined));
+    };
+    inst.timers.push(rt.timers.set_interval(tick, ms));
+  }
+}
+
+/** A node gone from the page: its components can no longer be sent to, and their timers stop. @param {Instance} inst */
 function retire(inst) {
   if (inst.kind === COMPONENT) {
+    const any = /** @type {any} */ (inst);
+    if (inst.alive && any.timers) {
+      for (const id of any.timers) any.runtime.timers.clear_interval(id);
+      any.timers = [];
+    }
     inst.alive = false;
     if (inst.child) retire(inst.child);
   } else if (inst.kind === ELEMENT) {
@@ -538,10 +576,15 @@ function make_send(inst) {
 export const MESSAGE_BUDGET = 10_000;
 
 class Runtime {
-  /** @param {any} document @param {(e: unknown) => void} on_error */
-  constructor(document, on_error) {
+  /**
+   * @param {any} document
+   * @param {(e: unknown) => void} on_error
+   * @param {{ set_interval: Function, clear_interval: Function, now: () => number }} timers
+   */
+  constructor(document, on_error, timers) {
     this.document = document;
     this.on_error = on_error;
+    this.timers = timers;
     this.viewing = 0;
     this.busy = false;
     /** @type {{ inst: any, name: string, payload: any }[]} */
@@ -622,11 +665,17 @@ class Runtime {
  *   document  the document to make nodes in (by default Host's own)
  *   on_error  what to do with an error from a message or a handler; by
  *             default it is reported with reportError, or thrown.
- * Returns { set_props, unmount, state }.
+ *   timers    { set_interval, clear_interval, now }: the clock the
+ *             components' timers use; by default the browser's (a test
+ *             gives its own, to move time by hand).
+ * Returns { send, set_props, unmount, state }: send gives the top
+ * component a message from outside (a server's reply, say), checked and
+ * handled as one from the page.
  * @param {any} c
  * @param {Record<string, any>} props
  * @param {any} host
- * @param {{ document?: any, on_error?: (e: unknown) => void }} [options]
+ * @param {{ document?: any, on_error?: (e: unknown) => void,
+ *           timers?: { set_interval: Function, clear_interval: Function, now: () => number } }} [options]
  */
 export function mount(c, props, host, options = {}) {
   if (!COMPONENTS.has(c)) throw new Program_Error('mount takes a component');
@@ -638,7 +687,18 @@ export function mount(c, props, host, options = {}) {
       if (typeof globalThis.reportError === 'function') globalThis.reportError(e);
       else throw e;
     });
-  const rt = new Runtime(document, on_error);
+  for (const k of Object.keys(options)) {
+    if (!['document', 'on_error', 'timers'].includes(k)) throw new Program_Error(`mount: no option ${k}`);
+  }
+  const timers = options.timers ?? {
+    set_interval: (/** @type {Function} */ f, /** @type {number} */ ms) => globalThis.setInterval(f, ms),
+    clear_interval: (/** @type {any} */ id) => globalThis.clearInterval(id),
+    now: () => Date.now(),
+  };
+  for (const k of ['set_interval', 'clear_interval', 'now']) {
+    if (typeof (/** @type {any} */ (timers))[k] !== 'function') throw new Program_Error(`mount: timers.${k} must be a function`);
+  }
+  const rt = new Runtime(document, on_error, timers);
   const v = h(c, props);
   const plan = resolve(null, v, rt, 0);
   rt.root = commit(plan, rt);
@@ -647,6 +707,11 @@ export function mount(c, props, host, options = {}) {
   host.appendChild(rt.root.node);
   let mounted = true;
   return Object.freeze({
+    /** A message for the top component, from outside the page. @param {string} name @param {any} [payload] */
+    send(name, payload) {
+      if (!mounted) throw new Program_Error(`${c.name}: unmounted`);
+      rt.root.send(name, payload);
+    },
     /** New props: checked, every view computed, then the page changed. @param {Record<string, any>} next */
     set_props(next) {
       if (!mounted) throw new Program_Error(`${c.name}: unmounted`);

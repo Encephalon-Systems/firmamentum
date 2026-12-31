@@ -125,6 +125,12 @@ export function record(name, fields, aspects = {}) {
     name,
     kind: 'record',
     fields: field_names,
+    /** The type of a field. @param {string} f */
+    field_type(f) {
+      const s = spec.get(f);
+      if (!s) throw new Program_Error(`${name}: no field ${shown(f)}`);
+      return s.type;
+    },
     /** @param {any} v */
     check(v) {
       const reason = why(v);
@@ -391,3 +397,4 @@ export function list_type(name, element, limits = {}) {
   };
   return brand(Object.freeze(type));
 }
+
