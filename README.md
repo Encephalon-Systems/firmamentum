@@ -39,6 +39,12 @@ Rules it keeps everywhere:
 - Types, and the values they make, are frozen.
 - Only a type Firmamentum made is a type: an object with `check` and `valid`
   methods cannot stand in for one.
+- Built-ins replaced after Firmamentum loads change none of its checks. It
+  keeps its own copies of what they rely on (`WeakSet.prototype.has`,
+  `RegExp.prototype.exec`, `Object.freeze`, ...), never walks a list through
+  its iterator, and builds values past any setter planted on a prototype.
+  `lock_builtins()` goes further and stops the replacing itself: call it
+  first thing, after any polyfills.
 
 ## The user interface
 
@@ -96,14 +102,26 @@ Content-Security-Policy: default-src 'none'; script-src 'self'; connect-src 'sel
 
 ## Tests
 
-- `npm test`: the library and the interface, against a small stand-in DOM.
+- `npm test`: the library and the interface, against a small stand-in DOM;
+  and 31 guards checked with 30 built-ins replaced after loading, then again
+  with them locked.
+- `npm run coverage`: the same, failing unless every line, branch and
+  function of `src/` is run.
+- `npm run mutants`: plants about 700 faults in `src/`, one at a time (a
+  comparison turned round, a check removed, a bound moved by one), each in
+  its own copy, and fails unless the tests catch every one. The few that
+  change nothing are listed, each with its reason, in
+  `tools/mutants-equivalent.txt`. It takes about half an hour.
 - `npm run fuzz`: 40,000 hostile addresses and elements, the addresses judged
   by the URL standard (Node's parser), not by Firmamentum; and random update
   sessions, each page compared with one drawn afresh. `FUZZ_SEED` replays.
-- `npm run test:browser`: headless Chromium and Firefox, under the policy
-  above (`style-src 'none'`, `form-action 'none'` there). It first checks the
-  policy is in force, then drives the library and the example site as a
-  visitor would, then checks that nothing caused a report of its own.
+- `npm run test:browser`: Chromium, Firefox and WebKit (Safari's engine, as
+  WebKitGTK's MiniBrowser, run on an Xvfb display of its own), under the
+  policy above (`style-src 'none'`, `form-action 'none'` there). It first
+  checks the policy is in force, then locks the built-ins and drives the
+  library and the example site as a visitor would, then checks that nothing
+  caused a report of its own. A browser not installed is reported and
+  skipped.
 - `npm run serve`: the example site at http://127.0.0.1:8000/, with the
   strict policy.
 

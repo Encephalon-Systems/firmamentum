@@ -1,0 +1,10 @@
+# Faults tools/mutants.mjs plants that change nothing Firmamentum does, each
+# with the reason. A line is the key the tool prints, then " # " and why.
+json.js: if (v === null || typeof v !== 'object' || is_array(v)) return false; => if (v === null || typeof v !== 'object' && is_array(v)) return false; # an array then fails the prototype check below
+records.js: if (v === null || typeof v !== 'object' || is_array(v)) return false; => if (v === null || typeof v !== 'object' && is_array(v)) return false; # an array then fails the prototype check below
+ui.js: if (v === null || typeof v !== 'object' || is_array(v)) return false; => if (v === null || typeof v !== 'object' && is_array(v)) return false; # an array then fails the prototype check below
+scalars.js: return fits(r !== 0 && (r < 0) !== (b < 0) ? r + b : r + 0); => return fits(r !== 0 && (r <= 0) !== (b < 0) ? r + b : r + 0); # r is not 0 here
+scalars.js: return fits(r !== 0 && (r < 0) !== (b < 0) ? r + b : r + 0); => return fits(r !== 0 && (r < 0) !== (b <= 0) ? r + b : r + 0); # b is not 0 here (division by zero is refused first)
+ui.js: return news.map((n, i) => resolve(i < olds.length ? olds[i] : null, n, rt, depth + 1)); => return news.map((n, i) => resolve(i <= olds.length ? olds[i] : null, n, rt, depth + 1)); # olds[olds.length] is undefined, which pairs with nothing, as null does
+ui.js: if (inst.alive && any.timers) { => if (inst.alive || any.timers) { # a retired component's timer list is already empty: clearing it again clears nothing
+ui.js: for (let k = 0; k < PICTURE_KINDS.length; k++) { => for (let k = 0; k <= PICTURE_KINDS.length; k++) { # one past the list the lead is data:image/undefined, 20 characters, and only the first 16 of the address are compared

@@ -4,12 +4,27 @@
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { is_type } from './brand.js';
 import { Time, time_of_iso } from './time.js';
+import { is_array, get_prototype, own_keys, object_create, push_own, OBJECT_PROTOTYPE } from './primordials.js';
+
+/** Whether record type T has a field Name. @param {any} t @param {string} name */
+function has_field(t, name) {
+  for (let i = 0; t.fields[i] !== undefined; i++) if (t.fields[i] === name) return true;
+  return false;
+}
+
+/** Each element of LIST through F, without the list's own map. @param {any[]} list @param {(e: any, i: number) => any} f */
+function each(list, f) {
+  /** @type {any[]} */
+  const out = [];
+  for (let i = 0; i < list.length; i++) push_own(out, f(list[i], i));
+  return out;
+}
 
 /** @param {any} v */
 function is_plain(v) {
-  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
+  if (v === null || typeof v !== 'object' || is_array(v)) return false;
+  const proto = get_prototype(v);
+  return proto === OBJECT_PROTOTYPE || proto === null;
 }
 
 // --------------------------------------------------------------- from JSON
@@ -46,21 +61,25 @@ export function from_json(type, data, where = type?.name ?? 'value') {
     case 'record': {
       if (!is_plain(data)) throw new Constraint_Error(`${where}: ${shown(data)} is not an object`);
       /** @type {Record<string, any>} */
-      const out = {};
-      for (const key of Object.keys(/** @type {object} */ (data))) {
-        if (!type.fields.includes(key)) throw new Constraint_Error(`${where}: no field ${key}`);
+      const out = object_create(null);
+      const keys = own_keys(/** @type {object} */ (data));
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (typeof key !== 'string' || !has_field(type, key)) throw new Constraint_Error(`${where}: no field ${String(key)}`);
         out[key] = from_json(type.field_type(key), /** @type {any} */ (data)[key], `${where}.${key}`);
       }
       return at(where, () => type.make(out));
     }
     case 'list': {
-      if (!Array.isArray(data)) throw new Constraint_Error(`${where}: ${shown(data)} is not a list`);
+      if (!is_array(data)) throw new Constraint_Error(`${where}: ${shown(data)} is not a list`);
+      // Refused before its elements are read: a reply of a million notices
+      // costs nothing to turn away.
       if (data.length > type.max) throw new Constraint_Error(`${where}: ${data.length} elements, more than ${type.max}`);
-      return at(where, () => type.make(data.map((e, i) => from_json(type.element, e, `${where}[${i}]`))));
+      return at(where, () => type.make(each(data, (e, i) => from_json(type.element, e, `${where}[${i}]`))));
     }
     case 'array': {
-      if (!Array.isArray(data)) throw new Constraint_Error(`${where}: ${shown(data)} is not a list`);
-      return at(where, () => type.make(data.map((e, i) => from_json(type.element, e, `${where}[${i}]`))));
+      if (!is_array(data)) throw new Constraint_Error(`${where}: ${shown(data)} is not a list`);
+      return at(where, () => type.make(each(data, (e, i) => from_json(type.element, e, `${where}[${i}]`))));
     }
     default:
       return at(where, () => type.check(data));

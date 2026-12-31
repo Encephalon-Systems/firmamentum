@@ -16,4 +16,5 @@ export {
   Time, Duration, Milliseconds, Interval, time_of, time_of_date, time_of_iso, iso, clock,
   add, subtract, difference, earlier, seconds, minutes, hours, days, format_time, format_ago,
 } from './time.js';
-export { h, component, mount, safe_url, url_or_nothing } from './ui.js';
+export { h, component, mount, safe_url, url_or_nothing, MESSAGE_BUDGET } from './ui.js';
+export { lock_builtins, builtins_locked } from './primordials.js';

@@ -16,21 +16,25 @@
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { contracts_enabled } from './contracts.js';
 import { brand, is_type } from './brand.js';
+import {
+  freeze, is_frozen, map_get, set_own, push_own, copy_part, same, is_integer, get_prototype, own_keys, own_descriptor, has_own, object_create, is_array, is_safe_integer,
+  OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, matches, map_has, weak_map_get, weak_map_set, weak_map_has, weak_set_add, weak_set_has,
+} from './primordials.js';
 
 /** @typedef {import('./scalars.js').Type} Type */
 
 /** @param {string} name */
 function need_name(name) {
-  if (typeof name !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || /__|_$/.test(name)) {
+  if (typeof name !== 'string' || !matches(/^[A-Za-z][A-Za-z0-9_]*$/, name) || matches(/__|_$/, name)) {
     throw new Program_Error(`a type's name must be an Ada identifier, not ${shown(name)}`);
   }
 }
 
 /** @param {any} v */
 function is_plain(v) {
-  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
+  if (v === null || typeof v !== 'object' || is_array(v)) return false;
+  const proto = get_prototype(v);
+  return proto === OBJECT_PROTOTYPE || proto === null;
 }
 
 /**
@@ -69,6 +73,9 @@ export function record(name, fields, aspects = {}) {
     }
   }
   const field_names = Object.freeze([...spec.keys()]);
+  // The fields with their types, walked by index when a value is checked
+  // or made: never through an iterator a later script could replace.
+  const field_specs = Object.freeze([...spec].map(([field, s]) => Object.freeze({ field, s })));
 
   /**
    * Why V is not a value of this type, or null.
@@ -78,14 +85,17 @@ export function record(name, fields, aspects = {}) {
    */
   function why(v, frozen = true) {
     if (!is_plain(v)) return `${shown(v)} is not a record`;
-    if (frozen && !Object.isFrozen(v)) return 'not a value made by the type (it is not frozen)';
-    for (const key of Reflect.ownKeys(v)) {
-      if (typeof key !== 'string' || !spec.has(key)) return `no field ${String(key)}`;
-      const d = Object.getOwnPropertyDescriptor(v, key);
-      if (!d || !('value' in d)) return `${key} is a getter, not a field`;
+    if (frozen && !is_frozen(v)) return 'not a value made by the type (it is not frozen)';
+    const keys = own_keys(v);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (typeof key !== 'string' || !map_has(spec, key)) return `no field ${String(key)}`;
+      const d = own_descriptor(v, key);
+      if (!d || !has_own(d, 'value')) return `${key} is a getter, not a field`;
     }
-    for (const [field, s] of spec) {
-      if (!Object.hasOwn(v, field)) return `${field} is missing`;
+    for (let i = 0; i < field_specs.length; i++) {
+      const { field, s } = field_specs[i];
+      if (!has_own(v, field)) return `${field} is missing`;
       if (!s.type.valid(v[field])) {
         try {
           s.type.check(v[field]);
@@ -106,16 +116,18 @@ export function record(name, fields, aspects = {}) {
   function make(given) {
     if (!is_plain(given)) throw new Constraint_Error(`${name}: ${shown(given)} is not a record aggregate`);
     /** @type {Record<string, any>} */
-    const out = Object.create(Object.prototype);
-    for (const key of Reflect.ownKeys(given)) {
-      if (typeof key !== 'string' || !spec.has(key)) throw new Constraint_Error(`${name}: no field ${String(key)}`);
+    const out = object_create(OBJECT_PROTOTYPE);
+    const keys = own_keys(given);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
+      if (typeof key !== 'string' || !map_has(spec, key)) throw new Constraint_Error(`${name}: no field ${String(key)}`);
     }
-    for (const [field, s] of spec) {
-      if (Object.hasOwn(given, field)) out[field] = given[field];
-      else if (s.has_default) out[field] = s.default;
-      else throw new Constraint_Error(`${name}: ${field} is missing`);
+    for (let i = 0; i < field_specs.length; i++) {
+      const { field, s } = field_specs[i];
+      if (has_own(given, field)) set_own(out, field, given[field]);
+      else if (s.has_default) set_own(out, field, s.default);   //  else missing: why says so
     }
-    Object.freeze(out);
+    freeze(out);
     const reason = why(out);
     if (reason !== null) throw new Constraint_Error(`${name}: ${reason}`);
     return out;
@@ -127,7 +139,7 @@ export function record(name, fields, aspects = {}) {
     fields: field_names,
     /** The type of a field. @param {string} f */
     field_type(f) {
-      const s = spec.get(f);
+      const s = map_get(spec, f);
       if (!s) throw new Program_Error(`${name}: no field ${shown(f)}`);
       return s.type;
     },
@@ -150,19 +162,18 @@ export function record(name, fields, aspects = {}) {
     with(r, changes) {
       type.check(r);
       if (!is_plain(changes)) throw new Constraint_Error(`${name}: the changes must be a record aggregate`);
-      for (const key of Reflect.ownKeys(changes)) {
-        if (typeof key !== 'string' || !spec.has(key)) throw new Constraint_Error(`${name}: no field ${String(key)}`);
-      }
-      return make({ ...r, ...changes });
+      return make({ ...r, ...changes });   //  make refuses a field the type does not have
     },
     /** @param {any} a @param {any} b */
     equal(a, b) {
       type.check(a);
       type.check(b);
-      return field_names.every((f) => {
-        const t = /** @type {any} */ (spec.get(f)).type;
-        return typeof t.equal === 'function' ? t.equal(a[f], b[f]) : Object.is(a[f], b[f]);
-      });
+      for (let i = 0; i < field_specs.length; i++) {
+        const f = field_specs[i].field;
+        const t = field_specs[i].s.type;
+        if (!(typeof t.equal === 'function' ? t.equal(a[f], b[f]) : same(a[f], b[f]))) return false;
+      }
+      return true;
     },
   };
   return brand(Object.freeze(type));
@@ -183,7 +194,7 @@ export function array_type(name, index, element) {
   }
   if (!is_type(element)) throw new Program_Error(`${name}: the element must be a type`);
   const length = index.kind === 'range' ? index.last - index.first + 1 : index.literals.length;
-  if (!Number.isSafeInteger(length) || length > 2 ** 24) {
+  if (!(length <= 2 ** 24)) {
     throw new Program_Error(`${name}: ${index.name} has too many values for an array (at most 2**24)`);
   }
   /** @param {any} i */
@@ -202,7 +213,7 @@ export function array_type(name, index, element) {
 
   /** @param {any} a */
   const items = (a) => {
-    const got = store.get(a);
+    const got = weak_map_get(store, a);
     if (!got) throw new Constraint_Error(`${name}: ${shown(a)} is not a value of this type`);
     return got;
   };
@@ -215,7 +226,7 @@ export function array_type(name, index, element) {
     /** @param {any} i @param {any} v */
     set(i, v) {
       const list = items(this);
-      if (constants.has(this)) throw new Constraint_Error(`${name}: a constant cannot change`);
+      if (weak_set_has(constants, this)) throw new Constraint_Error(`${name}: a constant cannot change`);
       const s = slot(i);
       list[s] = element.check(v);
     },
@@ -245,10 +256,10 @@ export function array_type(name, index, element) {
    * @param {boolean} constant
    */
   function build(list, constant) {
-    const a = Object.create(proto);
-    Object.freeze(a);
-    store.set(a, list);
-    if (constant) constants.add(a);
+    const a = object_create(proto);
+    freeze(a);
+    weak_map_set(store, a, list);
+    if (constant) weak_set_add(constants, a);
     return a;
   }
 
@@ -261,11 +272,11 @@ export function array_type(name, index, element) {
     // A value from a list of every element, first index first.
     /** @param {any[]} list @param {{ constant?: boolean }} [opts] */
     make(list, opts = {}) {
-      if (!Array.isArray(list)) throw new Constraint_Error(`${name}: ${shown(list)} is not a list`);
+      if (!is_array(list)) throw new Constraint_Error(`${name}: ${shown(list)} is not a list`);
       if (list.length !== length) throw new Constraint_Error(`${name}: ${list.length} elements given, ${length} needed`);
       const copy = new Array(length);
       for (let s = 0; s < length; s++) {
-        if (!(s in list)) throw new Constraint_Error(`${name}: element ${s} is missing (a hole)`);
+        if (!has_own(list, s)) throw new Constraint_Error(`${name}: element ${s} is missing (a hole)`);
         try {
           copy[s] = element.check(list[s]);
         } catch (e) {
@@ -286,7 +297,7 @@ export function array_type(name, index, element) {
       return v;
     },
     /** @param {any} v */
-    valid: (v) => v !== null && typeof v === 'object' && store.has(v),
+    valid: (v) => v !== null && typeof v === 'object' && weak_map_has(store, v),
     /** @param {any} v */
     image: (v) => `(${[...items(v)].map((e) => element.image(e)).join(', ')})`,
     /** @param {any} a @param {any} b */
@@ -294,10 +305,10 @@ export function array_type(name, index, element) {
       const x = items(a);
       const y = items(b);
       return x.every((e, s) =>
-        typeof (/** @type {any} */ (element)).equal === 'function' ? /** @type {any} */ (element).equal(e, y[s]) : Object.is(e, y[s]));
+        typeof (/** @type {any} */ (element)).equal === 'function' ? /** @type {any} */ (element).equal(e, y[s]) : same(e, y[s]));
     },
     /** @param {any} a */
-    is_constant: (a) => (items(a), constants.has(a)),
+    is_constant: (a) => (items(a), weak_set_has(constants, a)),
   };
   return brand(Object.freeze(type));
 }
@@ -319,18 +330,19 @@ export function list_type(name, element, limits = {}) {
   need_name(name);
   if (!is_type(element)) throw new Program_Error(`${name}: the element must be a type`);
   const max = limits.max ?? 2 ** 24;
-  if (!Number.isSafeInteger(max) || max < 0) throw new Program_Error(`${name}: max must be a natural number`);
+  if (!is_safe_integer(max) || max < 0) throw new Program_Error(`${name}: max must be a natural number`);
 
   /** @param {any} v @returns {string | null} */
   function why(v) {
-    if (!Array.isArray(v) || Object.getPrototypeOf(v) !== Array.prototype) return `${shown(v)} is not a list`;
-    if (!Object.isFrozen(v)) return 'the list is not frozen';
+    if (!is_array(v) || get_prototype(v) !== ARRAY_PROTOTYPE) return `${shown(v)} is not a list`;
+    if (!is_frozen(v)) return 'the list is not frozen';
     if (v.length > max) return `${v.length} elements, more than ${max}`;
-    const keys = Reflect.ownKeys(v);
+    const keys = own_keys(v);
     if (keys.length !== v.length + 1) return 'the list has holes or extra properties';
     for (let i = 0; i < v.length; i++) {
-      const d = Object.getOwnPropertyDescriptor(v, i);
-      if (!d || !('value' in d)) return `element ${i} is missing or a getter`;
+      // Every index is there (the count of keys says so): a getter is not an element.
+      const d = /** @type {PropertyDescriptor} */ (own_descriptor(v, i));
+      if (!has_own(d, 'value')) return `element ${i} is a getter`;
       if (!element.valid(d.value)) {
         try {
           element.check(d.value);
@@ -351,13 +363,13 @@ export function list_type(name, element, limits = {}) {
 
   /** @param {any[]} given */
   const make = (given) => {
-    if (!Array.isArray(given)) throw new Constraint_Error(`${name}: ${shown(given)} is not a list`);
+    if (!is_array(given)) throw new Constraint_Error(`${name}: ${shown(given)} is not a list`);
     const copy = [];
     for (let i = 0; i < given.length; i++) {
-      if (!(i in given)) throw new Constraint_Error(`${name}: element ${i} is missing (a hole)`);
-      copy.push(given[i]);
+      if (!has_own(given, i)) throw new Constraint_Error(`${name}: element ${i} is missing (a hole)`);
+      push_own(copy, given[i]);
     }
-    return check(Object.freeze(copy));
+    return check(freeze(copy));
   };
 
   const type = {
@@ -373,26 +385,36 @@ export function list_type(name, element, limits = {}) {
     make,
     empty: Object.freeze([]),
     /** A new list, Items added at the end. @param {any[]} l @param {...any} items */
-    append: (l, ...items) => make([...check(l), ...items]),
+    append: (l, ...items) => {
+      const out = copy_part(check(l), 0, l.length);
+      for (let i = 0; i < items.length; i++) push_own(out, items[i]);
+      return make(out);
+    },
     /** A new list without the element at I. @param {any[]} l @param {number} i */
     remove_at: (l, i) => {
       check(l);
-      if (!Number.isInteger(i) || i < 0 || i >= l.length) throw new Constraint_Error(`${name}: no element ${shown(i)}`);
-      return make([...l.slice(0, i), ...l.slice(i + 1)]);
+      if (!is_integer(i) || i < 0 || i >= l.length) throw new Constraint_Error(`${name}: no element ${shown(i)}`);
+      const out = copy_part(l, 0, i);
+      for (let j = i + 1; j < l.length; j++) push_own(out, l[j]);
+      return make(out);
     },
     /** A new list, the element at I replaced. @param {any[]} l @param {number} i @param {any} v */
     replace_at: (l, i, v) => {
       check(l);
-      if (!Number.isInteger(i) || i < 0 || i >= l.length) throw new Constraint_Error(`${name}: no element ${shown(i)}`);
-      return make([...l.slice(0, i), v, ...l.slice(i + 1)]);
+      if (!is_integer(i) || i < 0 || i >= l.length) throw new Constraint_Error(`${name}: no element ${shown(i)}`);
+      const out = copy_part(l, 0, l.length);
+      set_own(out, i, v);
+      return make(out);
     },
     /** @param {any} a @param {any} b */
     equal(a, b) {
       check(a);
       check(b);
       const eq = typeof (/** @type {any} */ (element)).equal === 'function'
-        ? /** @type {any} */ (element).equal : Object.is;
-      return a.length === b.length && a.every((/** @type {any} */ e, /** @type {number} */ i) => eq(e, b[i]));
+        ? /** @type {any} */ (element).equal : same;
+      if (a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (!eq(a[i], b[i])) return false;
+      return true;
     },
   };
   return brand(Object.freeze(type));

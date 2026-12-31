@@ -1,7 +1,7 @@
 // Firmamentum against a real DOM, under the strict policy the server sets
 // (tools/browser_test.mjs). Results go back to the server as JSON.
 import {
-  Constraint_Error, record, Integer, string_type, list_type, Natural, h, component, mount,
+  Constraint_Error, record, Integer, string_type, list_type, Natural, h, component, mount, lock_builtins, builtins_locked,
 } from '/firmamentum/index.js';
 
 const results = [];
@@ -56,6 +56,23 @@ check('the policy refuses eval', () => {
 // for them, then must add none.
 await new Promise((r) => setTimeout(r, 300));
 const from_probes = violations.length;
+
+// Everything from here on, this page's own code and the example site's,
+// runs with the built-ins locked, as a site that calls lock_builtins does.
+lock_builtins();
+check('lock_builtins locks this browser\'s built-ins', () => {
+  ok(builtins_locked());
+  let refused = false;
+  try {
+    Array.prototype.map = () => [];
+  } catch (e) {
+    refused = e instanceof TypeError;
+  }
+  ok(refused, 'Array.prototype.map could still be replaced');
+  const e = new Error('x');
+  e.name = 'Mine';   //  ordinary code still names its own errors
+  ok(e.name === 'Mine');
+});
 
 const Counter = component('Counter', {
   props: record('Counter_Props', { Start: Integer }),

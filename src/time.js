@@ -17,6 +17,7 @@
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { range, Positive } from './scalars.js';
 import { record } from './records.js';
+import { regexp_exec, string_slice, to_number, is_finite, date_utc, date_get_time, date_set_utc_full_year } from './primordials.js';
 
 /** Year 1, January 1st, 00:00 UTC, and the last millisecond of 9999. */
 const FIRST_MS = -62135596800000;
@@ -43,8 +44,8 @@ export function clock(now_source = Date.now) {
 /** The Time a JavaScript Date names. @param {Date} d */
 export function time_of_date(d) {
   if (!(d instanceof Date)) throw new Constraint_Error(`${shown(d)} is not a Date`);
-  const ms = d.getTime();
-  if (!Number.isFinite(ms)) throw new Constraint_Error('an invalid Date');
+  const ms = date_get_time(d);
+  if (!is_finite(ms)) throw new Constraint_Error('an invalid Date');
   return time_of(ms);
 }
 
@@ -56,30 +57,38 @@ export function time_of_date(d) {
  */
 export function time_of_iso(s) {
   if (typeof s !== 'string') throw new Constraint_Error(`${shown(s)} is not a string`);
-  const m = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2}))?$/.exec(s);
-  if (!m) throw new Constraint_Error(`${shown(s)} is not an ISO 8601 date and time with its zone`);
-  const [, y, mo, d, hh = '00', mm = '00', ss = '00', frac = '0', zone = 'Z'] = m;
-  const year = Number(y);
-  const month = Number(mo);
-  const day = Number(d);
+  const m = regexp_exec(ISO, s);
+  if (m === null) throw new Constraint_Error(`${shown(s)} is not an ISO 8601 date and time with its zone`);
+  // By index, not by destructuring (which would use the array iterator).
+  const year = to_number(m[1]);
+  const month = to_number(m[2]);
+  const day = to_number(m[3]);
+  const hh = to_number(m[4] ?? '0');
+  const mm = to_number(m[5] ?? '0');
+  const ss = to_number(m[6] ?? '0');
+  const frac = m[7] ?? '0';
+  const zone = m[8] ?? 'Z';
+  const milli = to_number(frac) * (frac.length === 1 ? 100 : frac.length === 2 ? 10 : 1);
   if (year < 1 || month < 1 || month > 12 || day < 1 || day > days_in_month(year, month)
-    || Number(hh) > 23 || Number(mm) > 59 || Number(ss) > 59) {
+    || hh > 23 || mm > 59 || ss > 59) {
     throw new Constraint_Error(`${shown(s)} names no such moment`);
   }
-  const base = Date.UTC(2000, month - 1, day, Number(hh), Number(mm), Number(ss), Number(frac.padEnd(3, '0')));
+  const base = date_utc(2000, month - 1, day, hh, mm, ss, milli);
   // Date.UTC reads years below 100 as 19xx: set the year itself.
   const at = new Date(base);
-  at.setUTCFullYear(year);
-  let ms = at.getTime();
+  date_set_utc_full_year(at, year);
+  let ms = date_get_time(at);
   if (zone !== 'Z') {
     const sign = zone[0] === '+' ? 1 : -1;
-    const zh = Number(zone.slice(1, 3));
-    const zm = Number(zone.slice(4, 6));
+    const zh = to_number(string_slice(zone, 1, 3));
+    const zm = to_number(string_slice(zone, 4, 6));
     if (zh > 23 || zm > 59) throw new Constraint_Error(`${shown(s)}: no such zone`);
     ms -= sign * (zh * 60 + zm) * 60000;
   }
   return time_of(ms);
 }
+
+const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2}))?$/;
 
 /** @param {number} year @param {number} month */
 function days_in_month(year, month) {
@@ -185,10 +194,10 @@ export function format_time(t, options = {}) {
   return f.format(new Date(t.Milliseconds));
 }
 
-/** The largest unit that fits, and how many: seconds up to years. */
+/** The largest unit that fits, and how many: minutes up to years; below a minute, seconds. */
 const UNITS = /** @type {const} */ ([
   ['year', 365.2425 * 86_400_000], ['month', 30.436875 * 86_400_000], ['week', 7 * 86_400_000],
-  ['day', 86_400_000], ['hour', 3_600_000], ['minute', 60_000], ['second', 1000],
+  ['day', 86_400_000], ['hour', 3_600_000], ['minute', 60_000],
 ]);
 
 /**

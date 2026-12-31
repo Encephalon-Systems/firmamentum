@@ -4,7 +4,8 @@ This guide builds a small website step by step: a notice board with a shared
 header, a live clock, notices read from the server, "posted 5 minutes ago"
 times, and a form to post with. The finished site is in
 [`examples/notice-board/`](../examples/notice-board/); every piece of code
-below comes from it, and the browser tests drive it in Chromium and Firefox.
+below comes from it, and the browser tests drive it in Chromium, Firefox and
+WebKit.
 
 You need a browser, and Node 20 or later for the development server. Nothing
 is installed from npm.
@@ -96,6 +97,27 @@ import { start_board } from './board.js';
 start_header(document.getElementById('header'), 'Home');
 start_board(document.getElementById('board'));
 ```
+
+If the page loads other people's scripts too (an analytics snippet, a
+widget), lock the built-ins first, so none of them can replace
+`Array.prototype.map` or plant a property on `Object.prototype` later.
+Firmamentum's own checks never trust the built-ins, locked or not, but the
+rest of your code does:
+
+```js
+// home.js
+import { lock_builtins } from './firmamentum/index.js';
+import { start_header } from './site.js';
+import { start_board } from './board.js';
+
+lock_builtins();
+start_header(document.getElementById('header'), 'Home');
+start_board(document.getElementById('board'));
+```
+
+After it, an assignment that would shadow a built-in's method on an object
+of your own (`thing.toString = …`, `error.name = …`) still works. Replacing a
+built-in itself throws a `TypeError`.
 
 Every module imports Firmamentum from the copy beside the pages,
 `./firmamentum/index.js`. Keep every page at that level, or use one absolute
@@ -599,6 +621,8 @@ mount(Board, {}, element, { on_error: (e) => console.error('board:', e) });
       [section 13](#13-putting-it-on-the-web), and the browser's console
       shows no policy violations.
 - [ ] Timers tick no faster than the page needs.
+- [ ] If any script not your own is on the page, the first module calls
+      `lock_builtins()`.
 
 ## 16. Quick reference
 
@@ -631,4 +655,7 @@ component(name, { props, state, init, messages, update, view, every })
 mount(Component, props, element, { on_error, timers })
   -> { send, set_props, unmount, state }
 safe_url(address, picture)  url_or_nothing(address, picture)
+
+// The page's built-ins
+lock_builtins()  builtins_locked()
 ```

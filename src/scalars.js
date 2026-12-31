@@ -14,6 +14,7 @@
 
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { brand, is_type } from './brand.js';
+import { freeze, is_safe_integer, is_integer, is_finite, matches, map_has, string_is_well_formed, code_points } from './primordials.js';
 
 /**
  * @typedef {{ name: string, kind: string, check: (v: any) => any, valid: (v: any) => boolean,
@@ -25,7 +26,7 @@ const MAX = Number.MAX_SAFE_INTEGER;
 
 /** @param {string} name */
 function need_name(name) {
-  if (typeof name !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name) || /__|_$/.test(name)) {
+  if (typeof name !== 'string' || !matches(/^[A-Za-z][A-Za-z0-9_]*$/, name) || matches(/__|_$/, name)) {
     throw new Program_Error(`a type's name must be an Ada identifier, not ${shown(name)}`);
   }
 }
@@ -57,7 +58,7 @@ function make_type(name, kind, why, image, ops) {
     },
     ...ops,
   };
-  return brand(Object.freeze(type));
+  return brand(freeze(type));
 }
 
 // ------------------------------------------------------------- integers
@@ -73,19 +74,20 @@ function make_type(name, kind, why, image, ops) {
  */
 export function range(name, first, last) {
   need_name(name);
-  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(last)) {
+  if (!is_safe_integer(first) || !is_safe_integer(last)) {
     throw new Program_Error(`${name}: the bounds must be safe integers`);
   }
   if (first > last) throw new Program_Error(`${name}: ${first} .. ${last} is an empty range`);
   /** @param {any} v */
   const why = (v) =>
     typeof v !== 'number' ? `${shown(v)} is not a number`
-    : !Number.isInteger(v) ? `${shown(v)} is not a whole number`
+    : !is_integer(v) ? `${shown(v)} is not a whole number`
     : v < first || v > last ? `${v} is outside ${first} .. ${last}`
     : null;
+  // A result outside the type (bounds that are safe integers, so a result
+  // too large to hold exactly is outside it too) is Constraint_Error.
   /** @param {number} r */
   const fits = (r) => {
-    if (!Number.isSafeInteger(r)) throw new Constraint_Error(`${name}: overflow`);
     if (r < first || r > last) throw new Constraint_Error(`${name}: ${r} is outside ${first} .. ${last}`);
     return r;
   };
@@ -99,9 +101,8 @@ export function range(name, first, last) {
     /** @param {number} a @param {number} b */ sub: (a, b) => fits(type.check(a) - type.check(b)),
     /** @param {number} a @param {number} b */
     mul: (a, b) => {
-      const r = BigInt(type.check(a)) * BigInt(type.check(b));
-      if (r < BigInt(MIN) || r > BigInt(MAX)) throw new Constraint_Error(`${name}: overflow`);
-      return fits(Number(r));
+      // Exactly, then the bounds: a product past them is outside however it rounds.
+      return fits(Number(BigInt(type.check(a)) * BigInt(type.check(b))));
     },
     // Ada's "/": toward zero.
     /** @param {number} a @param {number} b */
@@ -133,10 +134,9 @@ export function range(name, first, last) {
     value: (s) => {
       if (typeof s !== 'string') throw new Constraint_Error(`${name}: 'Value takes a string`);
       const t = s.trim();
-      if (!/^[+-]?[0-9](_?[0-9])*$/.test(t)) throw new Constraint_Error(`${name}: ${shown(s)} is not a number`);
-      const n = Number(t.replace(/_/g, ''));
-      if (!Number.isSafeInteger(n)) throw new Constraint_Error(`${name}: ${shown(s)} is too large`);
-      return type.check(n + 0);
+      if (!matches(/^[+-]?[0-9](_?[0-9])*$/, t)) throw new Constraint_Error(`${name}: ${shown(s)} is not a number`);
+      // Too many digits to hold exactly is past the type's bounds too.
+      return type.check(Number(t.replace(/_/g, '')) + 0);
     },
     // A subtype: a range inside this one.
     /** @param {string} sub_name @param {number} lo @param {number} hi */
@@ -170,13 +170,13 @@ export const Positive = range('Positive', 1, MAX);
  */
 export function modular(name, modulus) {
   need_name(name);
-  if (!Number.isSafeInteger(modulus) || modulus < 1) throw new Program_Error(`${name}: the modulus must be a positive safe integer`);
+  if (!is_safe_integer(modulus) || modulus < 1) throw new Program_Error(`${name}: the modulus must be a positive safe integer`);
   const m = BigInt(modulus);
   const bits = modulus <= 2 ** 32 && (modulus & (modulus - 1)) === 0 && modulus >= 2;
   /** @param {any} v */
   const why = (v) =>
     typeof v !== 'number' ? `${shown(v)} is not a number`
-    : !Number.isInteger(v) ? `${shown(v)} is not a whole number`
+    : !is_integer(v) ? `${shown(v)} is not a whole number`
     : v < 0 || v >= modulus ? `${v} is outside 0 .. ${modulus - 1}`
     : null;
   /** @param {bigint} r */
@@ -243,7 +243,7 @@ export function enumeration(name, literals) {
   const list = Object.freeze([...literals]);
   const pos_of = new Map(list.map((l, i) => [l, i]));
   /** @param {any} v */
-  const why = (v) => (typeof v === 'string' && pos_of.has(v) ? null : `${shown(v)} is not one of its literals`);
+  const why = (v) => (typeof v === 'string' && map_has(pos_of, v) ? null : `${shown(v)} is not one of its literals`);
   /** @type {any} */
   let type;
   const ops = {
@@ -310,13 +310,13 @@ export const Boolean = make_type(
  */
 export function real(name, first, last) {
   need_name(name);
-  if (!Number.isFinite(first) || !Number.isFinite(last) || first > last) {
+  if (!is_finite(first) || !is_finite(last) || first > last) {
     throw new Program_Error(`${name}: the bounds must be finite, the first no greater than the last`);
   }
   /** @param {any} v */
   const why = (v) =>
     typeof v !== 'number' ? `${shown(v)} is not a number`
-    : !Number.isFinite(v) ? `${v} is not a finite number`
+    : !is_finite(v) ? `${v} is not a finite number`
     : v < first || v > last ? `${v} is outside ${first} .. ${last}`
     : null;
   /** @type {any} */
@@ -354,7 +354,7 @@ export function string_type(name, limits = {}) {
   need_name(name);
   const min = limits.min ?? 0;
   const max = limits.max ?? MAX;
-  if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min < 0 || min > max) {
+  if (!is_safe_integer(min) || !is_safe_integer(max) || min < 0 || min > max) {
     throw new Program_Error(`${name}: the lengths make no sense`);
   }
   const pattern = limits.pattern;
@@ -363,13 +363,15 @@ export function string_type(name, limits = {}) {
   /** @param {any} v */
   const why = (v) => {
     if (typeof v !== 'string') return `${shown(v)} is not a string`;
-    if (!v.isWellFormed()) return 'the string is not well-formed Unicode (a lone surrogate)';
-    let n = 0;
-    for (const _ of v) {
-      if (++n > max) return `longer than ${max} characters`;
+    if (!string_is_well_formed(v)) return 'the string is not well-formed Unicode (a lone surrogate)';
+    if (v.length > 2 * max) {
+      // Too long whatever its characters (each is one or two code units).
+      return `longer than ${max} characters`;
     }
+    const n = code_points(v);
+    if (n > max) return `longer than ${max} characters`;
     if (n < min) return `shorter than ${min} characters`;
-    if (whole && !whole.test(v)) return `${shown(v)} does not match ${pattern}`;
+    if (whole && !matches(whole, v)) return `${shown(v)} does not match ${pattern}`;
     return null;
   };
   return make_type(name, 'string', why, (v) => v, {

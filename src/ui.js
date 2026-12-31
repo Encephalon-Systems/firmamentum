@@ -24,6 +24,11 @@
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { is_type } from './brand.js';
 import { Time, Interval, clock } from './time.js';
+import {
+  freeze, is_frozen, get_prototype, own_keys, object_create, has_own, is_array, is_finite, OBJECT_PROTOTYPE,
+  string_slice, string_char_code_at, string_is_well_formed, set_has, weak_set_has, weak_set_add,
+  matches, own, ascii_lower, push_own,
+} from './primordials.js';
 
 // --------------------------------------------------------------- the tables
 
@@ -77,17 +82,35 @@ const BUTTON_TYPES = new Set(['button', 'submit', 'reset']);
  */
 export function safe_url(url, picture = false) {
   if (typeof url !== 'string') return false;
-  const u = url.replace(/[\t\n\r]/g, '').replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '');
-  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):/.exec(u);
-  if (!scheme) {
-    // Relative: but "\\host" and "//host" leave the site only as a link
-    // elsewhere would, which is allowed; a colon before any / ? # is not.
-    return !/^[^/?#]*:/.test(u);
+  // As a browser reads it: tabs and line breaks anywhere are dropped, then
+  // control characters and spaces in front. (Loops over a string run while
+  // there is a character, s[i] !== undefined: a string's index past its end.)
+  let u = '';
+  for (let i = 0; url[i] !== undefined; i++) {
+    const c = string_char_code_at(url, i);
+    if (c !== 9 && c !== 10 && c !== 13) u += url[i];
   }
-  const s = scheme[1].toLowerCase();
-  if (s === 'http' || s === 'https' || s === 'mailto') return true;
-  return picture && s === 'data' && /^data:image\/(png|gif|jpeg|webp)[;,]/i.test(u);
+  let first = 0;
+  while (string_char_code_at(u, first) <= 0x20) first++;   //  past the end it is NaN, which stops it
+  // The first of : / ? #. Only a colon before the others names a scheme;
+  // after one of them, or with none, the address is relative. Text before
+  // the colon that is no well-formed scheme is no allowed one either, so
+  // it is refused without being parsed.
+  let end = first;
+  while (u[end] !== undefined && u[end] !== ':' && u[end] !== '/' && u[end] !== '?' && u[end] !== '#') end++;
+  if (u[end] !== ':') return true;
+  const scheme = ascii_lower(string_slice(u, first, end));
+  if (scheme === 'http' || scheme === 'https' || scheme === 'mailto') return true;
+  if (!(picture && scheme === 'data')) return false;
+  const head = ascii_lower(string_slice(u, first, first + 16));
+  for (let k = 0; k < PICTURE_KINDS.length; k++) {
+    const lead = `data:image/${PICTURE_KINDS[k]}`;
+    if (string_slice(head, 0, lead.length) === lead && (head[lead.length] === ';' || head[lead.length] === ',')) return true;
+  }
+  return false;
 }
+
+const PICTURE_KINDS = freeze(['png', 'gif', 'jpeg', 'webp']);
 
 /**
  * Url when safe_url says so, else "": for addresses that come from users,
@@ -107,9 +130,9 @@ const COMPONENT = Symbol('component');
 
 /** @param {any} v */
 function is_plain(v) {
-  if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
-  const proto = Object.getPrototypeOf(v);
-  return proto === Object.prototype || proto === null;
+  if (v === null || typeof v !== 'object' || is_array(v)) return false;
+  const proto = get_prototype(v);
+  return proto === OBJECT_PROTOTYPE || proto === null;
 }
 
 /**
@@ -121,15 +144,16 @@ function is_plain(v) {
  * @param {any[]} out
  */
 function flatten(given, where, out) {
-  for (const c of given) {
+  for (let i = 0; i < given.length; i++) {
+    const c = given[i];
     if (c === null || c === false) continue;
-    if (Array.isArray(c)) flatten(c, where, out);
-    else if (typeof c === 'string') out.push(Object.freeze({ kind: TEXT, text: c }));
+    if (is_array(c)) flatten(c, where, out);
+    else if (typeof c === 'string') push_own(out, freeze({ kind: TEXT, text: c }));
     else if (typeof c === 'number') {
-      if (!Number.isFinite(c)) throw new Constraint_Error(`${where}: ${c} is not a number to show`);
-      out.push(Object.freeze({ kind: TEXT, text: String(c) }));
-    } else if (c !== null && typeof c === 'object' && (c.kind === ELEMENT || c.kind === COMPONENT) && Object.isFrozen(c)) {
-      out.push(c);
+      if (!is_finite(c)) throw new Constraint_Error(`${where}: ${c} is not a number to show`);
+      push_own(out, freeze({ kind: TEXT, text: '' + c }));
+    } else if (typeof c === 'object' && (c.kind === ELEMENT || c.kind === COMPONENT) && is_frozen(c)) {
+      push_own(out, c);
     } else {
       throw new Program_Error(`${where}: ${shown(c)} is not something to show`);
     }
@@ -148,31 +172,39 @@ function flatten(given, where, out) {
  * @param {...any} children
  */
 export function h(tag, attributes = null, ...children) {
-  if (tag !== null && typeof tag === 'object' && tag.kind === 'component' && COMPONENTS.has(tag)) {
+  if (tag !== null && typeof tag === 'object' && weak_set_has(COMPONENTS, tag)) {
     if (children.length > 0) throw new Program_Error(`${tag.name}: a component takes props, not children`);
     const given = attributes ?? {};
     if (!is_plain(given)) throw new Program_Error(`${tag.name}: the props must be a plain object`);
-    const { key, ...props } = given;
+    // Its own key only: never one a polluted prototype lends it.
+    const key = own(given, 'key');
     check_key(key, tag.name);
-    return Object.freeze({ kind: COMPONENT, component: tag, props: tag.props.make(props), key });
+    const props = object_create(null);
+    const names = own_keys(given);
+    for (let i = 0; i < names.length; i++) {
+      if (names[i] !== 'key') props[names[i]] = given[names[i]];
+    }
+    return freeze({ kind: COMPONENT, component: tag, props: tag.props.make(props), key });
   }
-  if (typeof tag !== 'string' || !TAGS.has(tag)) throw new Program_Error(`<${shown(tag)}> is not an element Firmamentum writes`);
+  if (typeof tag !== 'string' || !set_has(TAGS, tag)) throw new Program_Error(`<${shown(tag)}> is not an element Firmamentum writes`);
   const given = attributes ?? {};
   if (!is_plain(given)) throw new Program_Error(`<${tag}>: the attributes must be a plain object`);
   /** @type {Record<string, string | boolean>} */
-  const attrs = Object.create(null);
+  const attrs = object_create(null);
   /** @type {Record<string, Function>} */
-  const events = Object.create(null);
+  const events = object_create(null);
   let key;
-  for (const name of Reflect.ownKeys(given)) {
+  const names = own_keys(given);
+  for (let i = 0; i < names.length; i++) {
+    const name = names[i];
     if (typeof name !== 'string') throw new Program_Error(`<${tag}>: an attribute must be named by a string`);
     const v = given[name];
     if (name === 'key') {
       check_key(v, `<${tag}>`);
       key = v;
-    } else if (name.startsWith('on_')) {
-      const ev = name.slice(3);
-      if (!EVENTS.has(ev)) throw new Program_Error(`<${tag}>: no event ${ev}`);
+    } else if (string_slice(name, 0, 3) === 'on_') {
+      const ev = string_slice(name, 3);
+      if (!set_has(EVENTS, ev)) throw new Program_Error(`<${tag}>: no event ${ev}`);
       if (typeof v !== 'function') throw new Program_Error(`<${tag}>: ${name} must be a function`);
       events[ev] = v;
     } else {
@@ -181,24 +213,50 @@ export function h(tag, attributes = null, ...children) {
   }
   if (attrs.target !== undefined) {
     // A page opened in a new tab must not reach back to this one.
-    const rel = typeof attrs.rel === 'string' ? attrs.rel.split(/\s+/) : [];
-    for (const r of ['noopener', 'noreferrer']) if (!rel.includes(r)) rel.push(r);
-    attrs.rel = rel.filter(Boolean).join(' ');
+    const rel = typeof attrs.rel === 'string' ? words(attrs.rel) : [];
+    if (!has_word(rel, 'noopener')) push_own(rel, 'noopener');
+    if (!has_word(rel, 'noreferrer')) push_own(rel, 'noreferrer');
+    let joined = '';
+    for (let i = 0; i < rel.length; i++) joined += (i > 0 ? ' ' : '') + rel[i];
+    attrs.rel = joined;
   }
   if (tag === 'button' && attrs.type === undefined) attrs.type = 'button';   // never a submit by surprise
-  if (tag === 'button' && !BUTTON_TYPES.has(String(attrs.type))) throw new Constraint_Error(`<button>: no type ${shown(attrs.type)}`);
+  if (tag === 'button' && !set_has(BUTTON_TYPES, '' + attrs.type)) throw new Constraint_Error(`<button>: no type ${shown(attrs.type)}`);
   const kids = flatten(children, `<${tag}>`, []);
-  if (EMPTY.has(tag) && kids.length > 0) throw new Program_Error(`<${tag}> holds no children`);
+  if (set_has(EMPTY, tag) && kids.length > 0) throw new Program_Error(`<${tag}> holds no children`);
   if (tag === 'textarea' && kids.length > 0) throw new Program_Error('<textarea>: give its text as value');
-  return Object.freeze({
-    kind: ELEMENT, tag, attrs: Object.freeze(attrs), events: Object.freeze(events), key, children: Object.freeze(kids),
+  return freeze({
+    kind: ELEMENT, tag, attrs: freeze(attrs), events: freeze(events), key, children: freeze(kids),
   });
+}
+
+/** The words of S, split at spaces, tabs and line breaks. @param {string} s */
+function words(s) {
+  /** @type {string[]} */
+  const out = [];
+  let word = '';
+  for (let i = 0; i <= s.length; i++) {
+    const c = s[i] === undefined ? 32 : string_char_code_at(s, i);   //  the end ends the last word
+    if (c === 32 || c === 9 || c === 10 || c === 12 || c === 13) {
+      if (word !== '') push_own(out, word);
+      word = '';
+    } else {
+      word += s[i];
+    }
+  }
+  return out;
+}
+
+/** @param {string[]} list @param {string} w */
+function has_word(list, w) {
+  for (let i = 0; list[i] !== undefined; i++) if (list[i] === w) return true;
+  return false;
 }
 
 /** @param {any} key @param {string} where */
 function check_key(key, where) {
   if (key === undefined) return;
-  if (!(typeof key === 'string' || (typeof key === 'number' && Number.isFinite(key)))) {
+  if (!(typeof key === 'string' || (typeof key === 'number' && is_finite(key)))) {
     throw new Program_Error(`${where}: a key must be a string or a finite number, not ${shown(key)}`);
   }
 }
@@ -210,28 +268,32 @@ function check_key(key, where) {
  * @returns {string | boolean}
  */
 function attribute_value(tag, name, v) {
-  if (!(ATTRIBUTES.has(name) || /^data-[a-z][a-z0-9-]*$/.test(name) || /^aria-[a-z]+$/.test(name))) {
+  if (!(set_has(ATTRIBUTES, name) || matches(DATA_NAME, name) || matches(ARIA_NAME, name))) {
     throw new Program_Error(`<${tag}>: no attribute ${name}`);
   }
   let s;
   if (typeof v === 'boolean') {
-    if (URL_ATTRIBUTES.has(name)) throw new Program_Error(`<${tag}>: ${name} must be an address`);
+    if (set_has(URL_ATTRIBUTES, name)) throw new Program_Error(`<${tag}>: ${name} must be an address`);
     return v;
   } else if (typeof v === 'number') {
-    if (!Number.isFinite(v)) throw new Constraint_Error(`<${tag}>: ${name} is ${v}`);
-    s = String(v);
+    if (!is_finite(v)) throw new Constraint_Error(`<${tag}>: ${name} is ${v}`);
+    s = '' + v;
   } else if (typeof v === 'string') {
-    if (!v.isWellFormed()) throw new Constraint_Error(`<${tag}>: ${name} is not well-formed Unicode`);
+    if (!string_is_well_formed(v)) throw new Constraint_Error(`<${tag}>: ${name} is not well-formed Unicode`);
     s = v;
   } else {
     throw new Program_Error(`<${tag}>: ${name} is ${shown(v)}, not a string, number or boolean`);
   }
-  if (URL_ATTRIBUTES.has(name) && !safe_url(s, tag === 'img' && name === 'src')) {
+  if (set_has(URL_ATTRIBUTES, name) && !safe_url(s, tag === 'img' && name === 'src')) {
     throw new Constraint_Error(`<${tag}>: ${name} ${shown(s)} is not an address a page may use`);
   }
-  if (name === 'target' && !/^_(blank|self|parent|top)$/.test(s)) throw new Constraint_Error(`<${tag}>: no target ${shown(s)}`);
+  if (name === 'target' && !matches(TARGET, s)) throw new Constraint_Error(`<${tag}>: no target ${shown(s)}`);
   return s;
 }
+
+const DATA_NAME = /^data-[a-z][a-z0-9-]*$/;
+const ARIA_NAME = /^aria-[a-z]+$/;
+const TARGET = /^_(blank|self|parent|top)$/;
 
 // ------------------------------------------------------------- components
 
@@ -256,38 +318,56 @@ const COMPONENTS = new WeakSet();
  *           update: Function, view: Function, every?: Record<string, number> }} spec
  */
 export function component(name, spec) {
-  if (typeof name !== 'string' || !/^[A-Za-z][A-Za-z0-9_]*$/.test(name)) throw new Program_Error(`a component's name must be an Ada identifier`);
+  if (typeof name !== 'string' || !matches(IDENTIFIER, name)) throw new Program_Error(`a component's name must be an Ada identifier`);
   if (!is_plain(spec)) throw new Program_Error(`${name}: the spec must be a plain object`);
-  for (const k of Object.keys(spec)) {
-    if (!['props', 'state', 'init', 'messages', 'update', 'view', 'every'].includes(k)) throw new Program_Error(`${name}: no part ${k}`);
+  const parts = own_keys(spec);
+  for (let i = 0; i < parts.length; i++) {
+    if (!set_has(PARTS, parts[i])) throw new Program_Error(`${name}: no part ${String(parts[i])}`);
   }
-  for (const k of ['props', 'state']) {
-    if (!is_type(spec[k]) || spec[k].kind !== 'record') throw new Program_Error(`${name}: ${k} must be a record type`);
+  // Every part read as the spec's own: a polluted prototype lends none.
+  const props = own(spec, 'props');
+  const state = own(spec, 'state');
+  for (const [k, t] of [['props', props], ['state', state]]) {
+    if (!is_type(t) || t.kind !== 'record') throw new Program_Error(`${name}: ${k} must be a record type`);
   }
-  for (const k of ['init', 'update', 'view']) {
-    if (typeof spec[k] !== 'function') throw new Program_Error(`${name}: ${k} must be a function`);
+  const init = own(spec, 'init');
+  const update = own(spec, 'update');
+  const view = own(spec, 'view');
+  for (const [k, f] of [['init', init], ['update', update], ['view', view]]) {
+    if (typeof f !== 'function') throw new Program_Error(`${name}: ${k} must be a function`);
   }
-  if (!is_plain(spec.messages)) throw new Program_Error(`${name}: messages must be a plain object`);
-  for (const [m, t] of Object.entries(spec.messages)) {
-    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(m)) throw new Program_Error(`${name}: ${m} is not a message name`);
+  const given_messages = own(spec, 'messages');
+  if (!is_plain(given_messages)) throw new Program_Error(`${name}: messages must be a plain object`);
+  const messages = object_create(null);
+  const message_names = own_keys(given_messages);
+  for (let i = 0; i < message_names.length; i++) {
+    const m = message_names[i];
+    if (typeof m !== 'string' || !matches(IDENTIFIER, m)) throw new Program_Error(`${name}: ${String(m)} is not a message name`);
+    const t = given_messages[m];
     if (t !== null && !is_type(t)) throw new Program_Error(`${name}.${m}: the payload must be a type or null`);
+    messages[m] = t;
   }
-  const every = spec.every ?? {};
-  if (!is_plain(every)) throw new Program_Error(`${name}: every must be a plain object`);
-  for (const [m, ms] of Object.entries(every)) {
-    if (!Object.hasOwn(spec.messages, m)) throw new Program_Error(`${name}: every names ${m}, which is not a message`);
-    const t = spec.messages[m];
-    if (t !== null && t !== Time) throw new Program_Error(`${name}.${m}: a timed message carries the Time or nothing`);
+  const given_every = own(spec, 'every') ?? {};
+  if (!is_plain(given_every)) throw new Program_Error(`${name}: every must be a plain object`);
+  const every = object_create(null);
+  const timed = own_keys(given_every);
+  for (let i = 0; i < timed.length; i++) {
+    const m = timed[i];
+    const ms = given_every[m];
+    if (typeof m !== 'string' || !has_own(messages, m)) throw new Program_Error(`${name}: every names ${String(m)}, which is not a message`);
+    if (messages[m] !== null && messages[m] !== Time) throw new Program_Error(`${name}.${m}: a timed message carries the Time or nothing`);
     if (!Interval.valid(ms)) throw new Program_Error(`${name}.${m}: every ${shown(ms)} ms: an interval is a whole number from 16 ms`);
+    every[m] = ms;
   }
-  const c = Object.freeze({
-    kind: 'component', name, props: spec.props, state: spec.state, init: spec.init,
-    messages: Object.freeze({ ...spec.messages }), update: spec.update, view: spec.view,
-    every: Object.freeze({ ...every }),
+  const c = freeze({
+    kind: 'component', name, props, state, init, messages: freeze(messages), update, view, every: freeze(every),
   });
-  COMPONENTS.add(c);
+  weak_set_add(COMPONENTS, c);
   return c;
 }
+
+const IDENTIFIER = /^[A-Za-z][A-Za-z0-9_]*$/;
+const PARTS = new Set(['props', 'state', 'init', 'messages', 'update', 'view', 'every']);
 
 // ------------------------------------------------------------- resolving
 //
@@ -352,7 +432,7 @@ function render_view(c, props, state, send, rt) {
   } finally {
     rt.viewing--;
   }
-  if (root === null || typeof root !== 'object' || !(root.kind === ELEMENT || root.kind === COMPONENT) || !Object.isFrozen(root)) {
+  if (root === null || typeof root !== 'object' || !(root.kind === ELEMENT || root.kind === COMPONENT) || !is_frozen(root)) {
     throw new Program_Error(`${c.name}: view must return one element or component, not ${shown(root)}`);
   }
   return root;
@@ -503,8 +583,8 @@ function set_events(inst, events, rt) {
     if (!listeners.has(ev)) {
       /** @param {any} event */
       const listener = (event) => {
-        const handler = handlers.get(ev);
-        if (!handler) return;
+        // A listener and its handler are always removed together.
+        const handler = /** @type {Function} */ (handlers.get(ev));
         rt.guard(() => handler(event));
       };
       listeners.set(ev, listener);
@@ -576,6 +656,17 @@ function make_send(inst) {
 export const MESSAGE_BUDGET = 10_000;
 
 class Runtime {
+  // Declared as fields, so each is the instance's own from the start: an
+  // assignment below cannot reach a setter planted on Object.prototype.
+  document;
+  on_error;
+  timers;
+  viewing;
+  busy;
+  queue;
+  root;
+  host;
+
   /**
    * @param {any} document
    * @param {(e: unknown) => void} on_error
@@ -677,24 +768,38 @@ class Runtime {
  * @param {{ document?: any, on_error?: (e: unknown) => void,
  *           timers?: { set_interval: Function, clear_interval: Function, now: () => number } }} [options]
  */
+const MOUNT_OPTIONS = new Set(['document', 'on_error', 'timers']);
+
 export function mount(c, props, host, options = {}) {
-  if (!COMPONENTS.has(c)) throw new Program_Error('mount takes a component');
+  if (!weak_set_has(COMPONENTS, c)) throw new Program_Error('mount takes a component');
   if (!host || typeof host.appendChild !== 'function') throw new Program_Error('mount needs an element to show it in');
-  const document = options.document ?? host.ownerDocument;
+  if (!is_plain(options)) throw new Program_Error('mount: the options must be a plain object');
+  const names = own_keys(options);
+  for (let i = 0; i < names.length; i++) {
+    if (!set_has(MOUNT_OPTIONS, names[i])) throw new Program_Error(`mount: no option ${String(names[i])}`);
+  }
+  // Each option the caller's own: a polluted prototype's document or timers
+  // would otherwise build the page.
+  const document = own(options, 'document') ?? host.ownerDocument;
   const on_error =
-    options.on_error ??
-    ((e) => {
+    own(options, 'on_error') ??
+    ((/** @type {unknown} */ e) => {
       if (typeof globalThis.reportError === 'function') globalThis.reportError(e);
       else throw e;
     });
-  for (const k of Object.keys(options)) {
-    if (!['document', 'on_error', 'timers'].includes(k)) throw new Program_Error(`mount: no option ${k}`);
-  }
-  const timers = options.timers ?? {
-    set_interval: (/** @type {Function} */ f, /** @type {number} */ ms) => globalThis.setInterval(f, ms),
-    clear_interval: (/** @type {any} */ id) => globalThis.clearInterval(id),
-    now: () => Date.now(),
-  };
+  if (typeof on_error !== 'function') throw new Program_Error('mount: on_error must be a function');
+  const given_timers = own(options, 'timers');
+  const timers = given_timers === undefined
+    ? {
+      set_interval: (/** @type {Function} */ f, /** @type {number} */ ms) => globalThis.setInterval(f, ms),
+      clear_interval: (/** @type {any} */ id) => globalThis.clearInterval(id),
+      now: () => Date.now(),
+    }
+    : {
+      set_interval: own(given_timers, 'set_interval'),
+      clear_interval: own(given_timers, 'clear_interval'),
+      now: own(given_timers, 'now'),
+    };
   for (const k of ['set_interval', 'clear_interval', 'now']) {
     if (typeof (/** @type {any} */ (timers))[k] !== 'function') throw new Program_Error(`mount: timers.${k} must be a function`);
   }
@@ -709,8 +814,7 @@ export function mount(c, props, host, options = {}) {
   return Object.freeze({
     /** A message for the top component, from outside the page. @param {string} name @param {any} [payload] */
     send(name, payload) {
-      if (!mounted) throw new Program_Error(`${c.name}: unmounted`);
-      rt.root.send(name, payload);
+      rt.root.send(name, payload);   //  refused once unmounted: the component is no longer on the page
     },
     /** New props: checked, every view computed, then the page changed. @param {Record<string, any>} next */
     set_props(next) {
