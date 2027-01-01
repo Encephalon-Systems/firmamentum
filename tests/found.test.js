@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { strict as A } from 'node:assert';
 import {
   Integer, Natural, Float, Boolean, Constraint_Error, Program_Error, range, real, modular, enumeration, string_type, subtype,
-  record, list_type, array_type, from_json, saved, form, number_field, routes, fetcher, component, mount, h,
+  record, list_type, array_type, from_json, to_json, saved, form, number_field, routes, fetcher, component, mount, h,
 } from '../src/index.js';
 import { cut_short } from '../src/primordials.js';
 import { Fake_Document } from './fake_dom.js';
@@ -239,4 +239,25 @@ test('an aria attribute\'s true is the word', () => {
   A.equal(h('button', { 'aria-expanded': true }, 'x').attrs['aria-expanded'], 'true');
   A.equal(h('button', { 'aria-expanded': false }, 'x').attrs['aria-expanded'], false);
   A.equal(h('button', { disabled: true }, 'x').attrs.disabled, true);
+});
+
+test('to_json writes the value, whatever toJSON is planted on a prototype', () => {
+  const L = list_type('L', Integer);
+  const Three = array_type('Three', range('I', 1, 3), Integer);
+  const S = routes('S', { Home: '/', Post: { path: '/posts/:Id', params: { Id: Natural } } });
+  const All = record('All', { L, Three, Where: S.Route, Word: Any, Yes: Boolean });
+  const v = All.make({ L: L.make([1, 2]), Three: Three.make([1, 2, 3]), Where: S.route('Post', { Id: 7 }), Word: 'w', Yes: true });
+  const text = '{"L":[1,2],"Three":[1,2,3],"Where":{"Name":"Post","Params":{"Id":7}},"Word":"w","Yes":true}';
+  const evil = { value: () => ['evil'], configurable: true, writable: true };
+  const where = [Object, Array, String, Number, globalThis.Boolean].map((C) => C.prototype);
+  A.equal(to_json(All, v), text);
+  for (const p of where) Object.defineProperty(p, 'toJSON', evil);
+  let got;
+  try {
+    got = [to_json(All, v), to_json(L, v.L), to_json(Three, v.Three), to_json(S.Route, v.Where)];
+  } finally {
+    for (const p of where) delete p.toJSON;
+  }
+  A.deepEqual(got, [text, '[1,2]', '[1,2,3]', '{"Name":"Post","Params":{"Id":7}}']);
+  A.ok(All.equal(from_json(All, JSON.parse(text)), v));
 });

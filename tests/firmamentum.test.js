@@ -1,4 +1,4 @@
-// Run: node --test tests/
+// Run: npm test
 import { test } from 'node:test';
 import { strict as A } from 'node:assert';
 import {

@@ -4,7 +4,7 @@
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { is_type } from './brand.js';
 import { Time, time_of_iso } from './time.js';
-import { is_array, get_prototype, own_keys, object_create, push_own, json_stringify, OBJECT_PROTOTYPE } from './primordials.js';
+import { is_array, get_prototype, own_keys, object_create, set_own, push_own, json_stringify, OBJECT_PROTOTYPE } from './primordials.js';
 
 /** Whether record type T has a field Name. @param {any} t @param {string} name */
 function has_field(t, name) {
@@ -114,6 +114,17 @@ export function to_json(type, value) {
   return json_stringify(plain_of(type, type.check(value)));
 }
 
+/**
+ * LIST with a toJSON of its own, undefined: JSON.stringify looks for one on
+ * every object it writes, and would run one planted on Array.prototype or
+ * Object.prototype. (A record's object has no prototype to plant it on, and
+ * a string, number or boolean is never asked.) @param {any[]} list
+ */
+function as_it_is(list) {
+  set_own(list, 'toJSON', undefined);
+  return list;
+}
+
 /** @param {any} type @param {any} v @returns {any} */
 function plain_of(type, v) {
   switch (type.kind) {
@@ -126,11 +137,17 @@ function plain_of(type, v) {
       return out;
     }
     case 'list':
-      return each(v, (e) => plain_of(type.element, e));
+      return as_it_is(each(v, (e) => plain_of(type.element, e)));
     case 'array':
-      return each(v.to_list(), (e) => plain_of(type.element, e));
+      return as_it_is(each(v.to_list(), (e) => plain_of(type.element, e)));
     case 'optional':
       return v === null ? null : plain_of(type.base, v);
+    case 'route': {
+      const out = object_create(null);
+      out.Name = v.Name;
+      out.Params = plain_of(type.params_of(v.Name), v.Params);
+      return out;
+    }
     default:
       return v;
   }

@@ -155,9 +155,14 @@ function plant(file, text) {
 
 // ------------------------------------------------------------- running
 
+// The tests of src/, by name (Node no longer takes a folder). The
+// templates' server has tests of its own, slow ones, for its own code.
+const TESTS = (await readdir(join(ROOT, 'tests')))
+  .filter((f) => f.endsWith('.test.js') && f !== 'templates_server.test.js').map((f) => `tests/${f}`);
+
 function run_tests(dir) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, ['--test', '--test-timeout=60000', 'tests/'], {
+    const child = spawn(process.execPath, ['--test', '--test-timeout=60000', ...TESTS], {
       cwd: dir, stdio: 'ignore', env: { ...process.env, FUZZ_RUNS: '1500' }, detached: true,
     });
     const timer = setTimeout(() => {

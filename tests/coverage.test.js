@@ -167,6 +167,16 @@ test('mount empties the host first; the default error route throws outside a bro
   A.equal(el.html, '<div><button type="button">x</button></div>');
   A.equal(typeof globalThis.reportError, 'undefined', 'Node has no reportError: the error is thrown');
   A.throws(() => m.send('Go'), CE);
+  // A browser has one: the error is reported there.
+  const reported = [];
+  globalThis.reportError = (e) => reported.push(e);
+  try {
+    m.send('Go');
+  } finally {
+    delete globalThis.reportError;
+  }
+  A.equal(reported.length, 1);
+  A.ok(reported[0] instanceof CE);
 });
 
 test('mount uses the host\'s own document by default', () => {
