@@ -130,7 +130,8 @@ const Topic_View = component('Topic_View', {
           edit: (/** @type {any} */ e) => send('Reply_Edit', e),
           invalid: () => send('Reply_Invalid'),
           submit: (/** @type {any} */ v) => acting(send, app.act('/api/forum/replies/new', New_Reply, New_Reply.make({ Topic: t.Id, Text: v.Text })),
-            () => app.go(here(p.Page.Pages + (p.Page.Replies.length >= 20 ? 1 : 0)))),
+            // To the last page: the opening post, the replies and this one.
+            () => app.go(here(Math.ceil((t.Replies + 2) / 20)))),
         }, { submit_label: 'Post the reply', busy: s.Busy }))
         : !p.Me.Signed_In ? h('p', null, app.link('Sign_In', null, 'Sign in'), ' to reply.') : h('p', null, 'This topic is locked.'));
   },

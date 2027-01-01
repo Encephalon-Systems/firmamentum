@@ -4,7 +4,7 @@
 // What it refuses, before any feature sees a request:
 // - a POST from another site: its Origin must be the site's own, and its
 //   body JSON (which a form on another site cannot send);
-// - a body over 64 KB, a request slower than 15 seconds, a query value
+// - a body over 256 KB, a request slower than 15 seconds, a query value
 //   over 500 characters;
 // - more than 600 requests a minute from one address;
 // - any file not on the list of kinds, in a hidden folder, in the data
@@ -38,7 +38,7 @@ const POLICY = [
   "require-trusted-types-for 'script'", "trusted-types 'none'",
 ].join('; ');
 
-const BODY_MOST = 64 * 1024;
+const BODY_MOST = 256 * 1024;   //  the longest letter, 50,000 characters of up to four bytes, and room
 const QUERY_MOST = 500;
 const PER_MINUTE = 600;
 
@@ -161,14 +161,17 @@ export function make_server(o) {
     if (req.headers.origin !== o.origin) return send_json(res, 403, Outcome.make({ Ok: false, Problem: 'Not from this site.' }));
     const kind = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
     if (kind !== 'application/json') return send_json(res, 415, Outcome.make({ Ok: false, Problem: 'Send JSON.' }));
-    const text = await body_of(req);
-    if (text === null) return send_json(res, 413, Outcome.make({ Ok: false, Problem: 'That is too long.' }));
+    const bytes = await body_of(req);
+    if (bytes === null) return send_json(res, 413, Outcome.make({ Ok: false, Problem: 'That is too long.' }));
     let body;
     try {
-      body = from_json(route.type, JSON.parse(text));
+      body = from_json(route.type, JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
     } catch (e) {
       return send_json(res, 400, Outcome.make({ Ok: false, Problem: problem_of(e) }));
     }
+    // Who is asking, as of now: the body may have taken a while to come,
+    // and the account been changed or deleted since the request began.
+    ctx.me = o.accounts.from_cookie(token);
     let outcome;
     try {
       outcome = Outcome.check(await route.handler(ctx, body));
@@ -193,6 +196,13 @@ export function make_server(o) {
       return;
     }
     if (path.endsWith('/')) path += 'index.html';
+    // Each part of the decoded path is a plain name, or nothing is served:
+    // an empty one (/%2Fdata/...) would hide the folder's name from the
+    // checks below, and a disc may take "data." or "data:x" for "data".
+    const parts = path.split('/').slice(1);
+    if (/[\\\0:]/.test(path) || parts.some((p) => p === '' || p.startsWith('.') || /[. ]$/.test(p))) return not_found(res);
+    // Whatever its case: some discs do not tell data from DATA.
+    const first = parts[0].toLowerCase();
     let folder = site_folder;
     let rest = path;
     if (path.startsWith('/kit/')) {
@@ -200,12 +210,11 @@ export function make_server(o) {
       folder = kit_folder;
       // Only what pages run: never the server's own code.
       if (!/^\/(client|shared|firmamentum)\//.test(rest)) return not_found(res);
-    } else if (/^\/(data|kit)(\/|$)/.test(path) || path === '/site.json') {
+    } else if (first === 'data' || first === 'kit' || (first === 'site.json' && parts.length === 1)) {
       return not_found(res);
     }
-    const parts = rest.split(/[\\/]/);
     const type = TYPES[/** @type {keyof typeof TYPES} */ (extname(rest).toLowerCase())];
-    if (!type || parts.includes('..') || parts.some((p) => p.startsWith('.')) || rest.includes('\0')) return not_found(res);
+    if (!type) return not_found(res);
     const target = join(folder, normalize(rest));
     if (!target.startsWith(folder + sep)) return not_found(res);
     let data;
@@ -226,7 +235,7 @@ export function make_server(o) {
   return server;
 }
 
-/** The body as text, or null past the limit. @param {import('node:http').IncomingMessage} req */
+/** The body's bytes, or null past the limit. @param {import('node:http').IncomingMessage} req */
 async function body_of(req) {
   const declared = Number(req.headers['content-length'] ?? 0);
   if (declared > BODY_MOST) return null;
@@ -238,7 +247,7 @@ async function body_of(req) {
     if (total > BODY_MOST) return null;
     chunks.push(chunk);
   }
-  return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+  return Buffer.concat(chunks);
 }
 
 /** The query's values, each at most 500 characters; a name given twice is refused. @param {URL} url */

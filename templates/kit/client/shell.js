@@ -25,7 +25,7 @@ export const Site_Routes = routes('Pages', {
   Compose: '/compose',
 });
 
-const api = fetcher({ allow: [`${location.origin}/api/`], credentials: 'same-origin', timeout_ms: 15_000 });
+const api = fetcher({ allow: [`${location.origin}/api/`], credentials: 'same-origin', timeout_ms: 15_000, max_bytes: 16_000_000 });   //  a full thread of comments fits
 
 /** What every page may use. Set once the site is known. */
 export const app = {
@@ -91,9 +91,15 @@ export async function start(o) {
     const loaded = page ? await page.load(route) : { ok: false, problem: 'There is no such page here.' };
     if (mine !== asked) return;   //  the visitor has moved on
     if (shown) shown.unmount();
-    shown = loaded.ok
-      ? mount(loaded.component, loaded.props, o.main)
-      : mount(o.Problem_Page, { Problem: loaded.problem }, o.main);
+    try {
+      shown = loaded.ok
+        ? mount(loaded.component, loaded.props, o.main)
+        : mount(o.Problem_Page, { Problem: loaded.problem }, o.main);
+    } catch (e) {
+      // A page that cannot be drawn says so, rather than leaving nothing.
+      reportError(e);
+      shown = mount(o.Problem_Page, { Problem: 'Something went wrong. Try again.' }, o.main);
+    }
     if (header === null) header = mount(o.Header, { Me: app.me, Current: route.Name }, o.header);
     else header.set_props({ Me: app.me, Current: route.Name });
     const heading = o.main.querySelector('h1, h2');

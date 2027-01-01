@@ -16,6 +16,8 @@ import {
 export const Name = string_type('Name', { min: 3, max: 20, pattern: /[a-z0-9_]+/ });
 /** The name shown to others. */
 export const Display = string_type('Display', { min: 1, max: 40 });
+/** One as it may be chosen: with something in it to see. */
+export const Chosen_Display = string_type('Chosen_Display', { min: 1, max: 40, pattern: /[^]*[\p{L}\p{N}\p{P}\p{S}][^]*/u });
 export const Password = string_type('Password', { min: 10, max: 200 });
 
 /** Who is signed in. Name and Display are empty when nobody is. */
@@ -26,10 +28,10 @@ export const Me = record('Me', {
   Admin: Boolean,
 });
 
-export const Sign_Up = record('Sign_Up', { Name, Display, Password });
+export const Sign_Up = record('Sign_Up', { Name, Display: Chosen_Display, Password });
 export const Sign_In = record('Sign_In', { Name: string_type('Typed_Name', { min: 1, max: 20 }), Password: string_type('Typed_Password', { min: 1, max: 200 }) });
 export const New_Password = record('New_Password', { Old: string_type('Old_Password', { min: 1, max: 200 }), New: Password });
-export const New_Display = record('New_Display', { Display });
+export const New_Display = record('New_Display', { Display: Chosen_Display });
 export const Confirm = record('Confirm', { Password: string_type('Confirm_Password', { min: 1, max: 200 }) });
 
 export const Nothing = record('Nothing', {});

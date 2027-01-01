@@ -3,6 +3,7 @@
 import { test, before, after } from 'node:test';
 import { strict as A } from 'node:assert';
 import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { site_server } from '../templates/kit/serve.mjs';
@@ -140,7 +141,7 @@ test('the server refuses before any feature sees the request', async () => {
   A.equal((await post({ 'Content-Type': 'application/json' })).status, 403, 'no Origin');
   A.equal((await post({ Origin: 'http://evil.test', 'Content-Type': 'application/json' })).status, 403, 'another site');
   A.equal((await post({ Origin: ORIGIN, 'Content-Type': 'text/plain' })).status, 415, 'a form from another site would send this');
-  A.equal((await post({ Origin: ORIGIN, 'Content-Type': 'application/json' }, 'x'.repeat(70_000))).status, 413);
+  A.equal((await post({ Origin: ORIGIN, 'Content-Type': 'application/json' }, 'x'.repeat(300_000))).status, 413);
   A.equal((await post({ Origin: ORIGIN, 'Content-Type': 'application/json' }, '{not json')).status, 400);
   A.equal((await post({ Origin: ORIGIN, 'Content-Type': 'application/json' }, '{"__proto__":{"x":1}}')).status, 400);
   A.equal((await fetch(`${base}/api/account/me`, { method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: '{}' })).status, 405);
@@ -158,7 +159,9 @@ test('files: the site\'s own and the page code, nothing else', async () => {
   A.equal(await status('/kit/shared/types.js'), 200);
   A.equal(await status('/kit/firmamentum/index.js'), 200);
   for (const p of ['/site.json', '/data/accounts.json', '/kit/server/http.mjs', '/kit/serve.mjs', '/kit/style.css',
-    '/.hidden/x.css', '/%2e%2e/package.json', '/kit/client/../server/http.mjs', '/kit/firmamentum/../../package.json', '/x.mjs', '/style.css%00.js']) {
+    '/.hidden/x.css', '/%2e%2e/package.json', '/kit/client/../server/http.mjs', '/kit/firmamentum/../../package.json', '/x.mjs', '/style.css%00.js',
+    '/%2Fsite.json', '/%2Fdata/accounts.json', '/%2F%2Fdata/accounts.json', '/data%2Faccounts.json', '/DATA/accounts.json', '/Site.json',
+    '/data./accounts.json', '/data%20/accounts.json', '/%5Cdata/accounts.json', '/data%5Caccounts.json', '/kit/client%2F..%2Fserver/http.mjs']) {
     A.equal(await status(p), 404, p);
   }
   A.ok(existsSync(join(folder, 'data', 'accounts.json')), 'the data is there, only not served');
@@ -280,6 +283,177 @@ test('mail: letters, each person\'s own copy, nothing to strangers', async () =>
   A.equal((await kim.get('/api/mail/box')).body.Letters.length, 0);
   A.equal((await lee.get(`/api/mail/letter?id=${id}`)).body.Text, 'Dear both', 'still Lee\'s');
   A.equal((await visitor().get('/api/mail/box')).status, 403);
+});
+
+// ---------------------------------------------------- faults once found
+
+/** A server of its own, with SETTINGS and the collections in DATA already there. */
+async function another(settings, data = {}) {
+  const f = mkdtempSync(join(tmpdir(), 'firmamentum-other-'));
+  writeFileSync(join(f, 'site.json'), JSON.stringify({ Title: 'Other', Features: ['Comments', 'Forum', 'Social', 'Mail'], Categories: [{ Key: 'general', Title: 'General' }], ...settings }));
+  mkdirSync(join(f, 'data'));
+  for (const [k, v] of Object.entries(data)) writeFileSync(join(f, 'data', `${k}.json`), JSON.stringify(v));
+  const logged = [];
+  const made = site_server(f, { origin: ORIGIN, log: (x) => logged.push(x) });
+  await new Promise((r) => made.server.listen(0, '127.0.0.1', r));
+  const outer = base;
+  base = `http://127.0.0.1:${made.server.address().port}`;
+  return {
+    logged,
+    close() {
+      base = outer;
+      made.server.close();
+      rmSync(f, { recursive: true, force: true });
+    },
+  };
+}
+
+test('accounts: many tries at once are still five', async () => {
+  await member('nan');
+  const tries = await Promise.all(Array.from({ length: 12 }, (_, i) => visitor().post('/api/account/login', { Name: 'nan', Password: `guess ${i}` })));
+  A.equal(tries.filter((r) => r.body.Problem === 'That name and password do not match.').length, 5);
+  A.equal(tries.filter((r) => r.body.Problem === 'Too many tries. Wait a quarter of an hour.').length, 7);
+});
+
+test('accounts: signing in again and again neither counts as failing nor fills the site', async () => {
+  const s = await another({ Max_Accounts: 2 });
+  try {
+    const first = await member('ann');
+    const seen = [];
+    for (let i = 0; i < 35; i++) {
+      const v = visitor();
+      A.equal((await v.post('/api/account/login', { Name: 'ann', Password: PASSWORD })).body.Ok, true, `${i}`);
+      seen.push(v);
+    }
+    const in_ = async (v) => (await v.get('/api/account/me')).body.Signed_In;
+    A.equal(await in_(first), false, 'the oldest went');
+    A.deepEqual(await Promise.all(seen.slice(-11).map(in_)), [false, ...Array(10).fill(true)], 'the last ten stay');
+    A.equal(await in_(await member('bob')), true, 'and there is room for others');
+  } finally {
+    s.close();
+  }
+});
+
+test('accounts: what happens while a password is hashed is not undone or outlived', async () => {
+  // Whichever of two requests at once is done first, a deleted account
+  // stays deleted, and no session of it signs in whoever takes the name.
+  for (const other of ['login', 'password']) {
+    const name = `race_${other}`;
+    for (let i = 0; i < 3; i++) {
+      const v = await member(name);
+      const late = visitor();
+      const same = visitor();
+      same.cookie = v.cookie;
+      const [gone] = await Promise.all([
+        v.post('/api/account/delete', { Password: PASSWORD }),
+        other === 'login' ? late.post('/api/account/login', { Name: name, Password: PASSWORD })
+          : same.post('/api/account/password', { Old: PASSWORD, New: 'another long password' }),
+      ]);
+      if (!gone.body.Ok) {   //  the new password came first
+        A.equal((await same.post('/api/account/delete', { Password: 'another long password' })).body.Ok, true);
+      }
+      const next = await member(name, 'Someone else');   //  the name is free
+      for (const old of [v, late, same]) A.equal((await old.get('/api/account/me')).body.Signed_In, false, other);
+      A.equal((await next.post('/api/account/delete', { Password: PASSWORD })).body.Ok, true);
+    }
+  }
+  const v = await member('renamer', 'Before');
+  const same = visitor();
+  same.cookie = v.cookie;
+  const changing = v.post('/api/account/password', { Old: PASSWORD, New: 'another long password' });
+  A.equal((await same.post('/api/account/display', { Display: 'After' })).body.Ok, true);
+  A.equal((await changing).body.Ok, true);
+  A.equal((await v.get('/api/account/me')).body.Display, 'After');
+});
+
+test('accounts: a request whose body comes slowly is from whoever is signed in when it ends', async () => {
+  const v = await member('slow');
+  const cookie = v.cookie;
+  const body = '{"Display":"Back again"}';
+  const answer = new Promise((ok, no) => {
+    const req = request(`${base}/api/account/display`, { method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'Content-Length': body.length, Cookie: cookie } }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => ok(JSON.parse(text)));
+    });
+    req.on('error', no);
+    req.write(body.slice(0, 5));
+    v.post('/api/account/delete', { Password: PASSWORD }).then(() => req.end(body.slice(5)));
+  });
+  A.equal((await answer).Problem, 'Sign in first.');
+  A.equal((await visitor().get('/api/social/profile?name=slow')).status, 404, 'still gone');
+});
+
+test('accounts: a name to show has something to see', async () => {
+  for (const d of [' ', '\u00a0\u2003', '\u200b', '\n']) {
+    A.equal((await visitor().post('/api/account/signup', { Name: 'blank', Display: d, Password: PASSWORD })).status, 400, JSON.stringify(d));
+  }
+  A.equal((await (await member('smile', '😀')).post('/api/account/display', { Display: ' ' })).status, 400);
+  // One kept from before this was asked is shown by the account's name.
+  const s = await another({}, {
+    accounts: { last_id: 0, items: [{ Name: 'old', Display: ' ', About: '', Salt: '00', Hash: '00', Joined: { Milliseconds: 0 } }] },
+    posts: { last_id: 1, items: [{ Id: 1, Author: 'old', Text: 'hi', Posted: { Milliseconds: 0 } }] },
+  });
+  try {
+    A.equal((await visitor().get('/api/social/feed')).body.Posts[0].Display, 'old');
+    A.equal((await visitor().get('/api/social/profile?name=old')).body.Display, 'old');
+  } finally {
+    s.close();
+  }
+});
+
+test('mail: many unknown names, long letters, and a name taken by someone else', async () => {
+  const s = await another({});
+  try {
+    const pat = await member('pat', 'Pat');
+    const quin = await member('quin', 'Quin');
+    const r = await pat.post('/api/mail/send', { To: Array.from({ length: 20 }, (_, i) => `nobody_${String(i).padStart(13, '0')}`), Subject: '', Text: 'x' });
+    A.equal(r.status, 200);
+    A.match(r.body.Problem, /^There is nobody here called (nobody_\d+(, )?){5} \(and 15 more\)\.$/);
+    A.equal((await pat.post('/api/mail/send', { To: ['quin'], Subject: 'Hi', Text: '漢'.repeat(50_000) })).body.Ok, true, 'as long as a letter may be, in any script');
+    A.equal((await pat.post('/api/account/delete', { Password: PASSWORD })).body.Ok, true);
+    await member('pat', 'Another Pat');
+    const l = (await quin.get('/api/mail/box')).body.Letters[0];
+    A.deepEqual([l.From, l.From_Display], ['', 'Someone who left']);
+    A.deepEqual(s.logged, []);
+  } finally {
+    s.close();
+  }
+});
+
+test('limits count characters, as the types do; a body that is not UTF-8 is a bad request', async () => {
+  const v = await member('emoji');
+  A.equal((await v.post('/api/social/posts/new', { Text: '😀'.repeat(500) })).body.Ok, true);
+  A.equal((await v.post('/api/social/posts/new', { Text: '😀'.repeat(501) })).body.Ok, false);
+  A.equal((await v.post('/api/comments/new', { Thread: 'e', Parent: 0, Text: '😀'.repeat(100) })).body.Ok, true);
+  A.equal((await v.post('/api/comments/new', { Thread: 'e', Parent: 0, Text: '😀'.repeat(101) })).body.Ok, false);
+  const res = await fetch(`${base}/api/account/login`, { method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: new Uint8Array([123, 34, 255, 34, 125]) });
+  A.equal(res.status, 400);
+});
+
+test('comments: a thread holds only what one reply can carry, and one grown past it still shows', async () => {
+  const made = (Id, Thread, Text) => ({ Id, Thread, Parent: 0, Author: 'rae', Text, Posted: { Milliseconds: 0 }, Edited: false, Deleted: false });
+  const items = [
+    ...Array.from({ length: 5001 }, (_, i) => made(i + 1, 'many', 'x')),
+    ...Array.from({ length: 401 }, (_, i) => made(6001 + i, 'long', 'x'.repeat(5000))),
+    ...Array.from({ length: 400 }, (_, i) => made(7001 + i, 'full', 'x'.repeat(i === 0 ? 4990 : 5000))),
+  ];
+  const s = await another({}, { comments: { last_id: 9000, items } });
+  try {
+    const rae = await member('rae', 'Rae');
+    const count = async (t) => (await rae.get(`/api/comments?thread=${t}`)).body.length;
+    A.deepEqual([await count('many'), await count('long'), await count('full')], [5000, 400, 400]);
+    const full = 'This page has as many comments as it can hold.';
+    const add = async (Thread, Text) => (await rae.post('/api/comments/new', { Thread, Parent: 0, Text })).body.Problem;
+    A.equal(await add('many', 'x'), full);
+    A.equal(await add('full', 'x'.repeat(11)), full);
+    A.equal((await rae.post('/api/comments/edit', { Id: 7001, Text: 'x'.repeat(5001 - 1) })).body.Ok, true, 'just fits');
+    A.equal(await add('full', 'x'), full);
+    A.equal(await add('elsewhere', 'x'), '');
+    A.deepEqual(s.logged, []);
+  } finally {
+    s.close();
+  }
 });
 
 test('settings that are wrong stop the server, saying where', () => {

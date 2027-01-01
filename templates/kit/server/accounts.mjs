@@ -9,12 +9,18 @@
 //   (SameSite=Strict). The server keeps only a hash of it, so a copy of the
 //   data folder signs nobody in.
 // - Failed sign-ins are limited: 5 for a name and 30 from one address in a
-//   quarter of an hour.
+//   quarter of an hour. A try counts from when it begins, so many at once
+//   are no way round it.
+// - Hashing takes a while, and other requests go on meanwhile: whatever was
+//   read before it is read again after it.
+// - An account has at most ten sessions; signing in once more ends the
+//   oldest. So no one can fill the site with sessions.
 
 import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
 import { record, string_type, Time, clock, add, earlier, days } from '../firmamentum/index.js';
 import { Name, Display, Me, Nothing, Sign_Up, Sign_In, New_Password, New_Display, Confirm, Outcome } from '../shared/types.js';
 import { Refusal } from './http.mjs';
+import { shown_name } from './features/common.mjs';
 
 const Hex = string_type('Hex', { max: 256, pattern: /[0-9a-f]*/ });
 export const Account = record('Account', {
@@ -29,6 +35,7 @@ const Session = record('Session', { Key: Hex, Name, Expires: Time });
 
 const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const SESSION_DAYS = 30;
+const SESSIONS_EACH = 10;
 
 /** The scrypt hash of PASSWORD with SALT, as hex. @param {string} password @param {string} salt */
 function hash_of(password, salt) {
@@ -47,7 +54,7 @@ const key_of = (token) => createHash('sha256').update(token).digest('hex');
 export function accounts(store, site, options = {}) {
   const now = options.now ?? (() => clock());
   const people = store.collection('accounts', Account, { max: site.Max_Accounts, key: 'Name' });
-  const sessions = store.collection('sessions', Session, { max: site.Max_Accounts * 5, key: 'Key' });
+  const sessions = store.collection('sessions', Session, { max: site.Max_Accounts * SESSIONS_EACH, key: 'Key' });
   /** @type {((name: string) => void)[]} */
   const on_gone = [];
   /** @type {Map<string, { count: number, until: number }>} */
@@ -67,6 +74,18 @@ export function accounts(store, site, options = {}) {
     return (f?.count ?? 0) >= most;
   }
 
+  /** Take back one counted against KEY: it was no failure. @param {string} k */
+  function forgive(k) {
+    const f = failures.get(k);
+    if (f) failures.set(k, { count: Math.max(0, f.count - 1), until: f.until });
+  }
+
+  /** ACCOUNT as it is now, if it is still there with the same password; else undefined. @param {any} account */
+  function still(account) {
+    const a = people.get(account.Name);
+    return a && a.Salt === account.Salt && a.Hash === account.Hash ? a : undefined;
+  }
+
   /** The account signed in by the request's cookie, or null. @param {string | undefined} token */
   function from_cookie(token) {
     if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return null;
@@ -82,19 +101,28 @@ export function accounts(store, site, options = {}) {
   /** @param {any} account */
   const me_of = (account) => (account === null
     ? Me.make({ Signed_In: false, Name: '', Display: '', Admin: false })
-    : Me.make({ Signed_In: true, Name: account.Name, Display: account.Display, Admin: is_admin(account) }));
+    : Me.make({ Signed_In: true, Name: account.Name, Display: shown_name(account), Admin: is_admin(account) }));
   /** @param {any} account */
   const is_admin = (account) => account !== null && site.Admins.includes(account.Name);
 
   /** Start a session for NAME: the cookie's value. @param {string} name */
   function start(name) {
     const token = randomBytes(32).toString('base64url');
-    sessions.put(Session.make({ Key: key_of(token), Name: name, Expires: add(now(), days(SESSION_DAYS)) }));
+    const t = now();
+    const mine = [];
+    const over = [];
+    for (const s of sessions.all()) {
+      if (earlier(s.Expires, t) || !people.get(s.Name)) over.push(s);
+      else if (s.Name === name) mine.push(s);
+    }
+    mine.sort((a, b) => b.Expires.Milliseconds - a.Expires.Milliseconds);
+    sessions.remove(...[...over, ...mine.slice(SESSIONS_EACH - 1)].map((s) => s.Key));
+    sessions.put(Session.make({ Key: key_of(token), Name: name, Expires: add(t, days(SESSION_DAYS)) }));
     return token;
   }
   /** End every session of NAME. @param {string} name */
   function end_all(name) {
-    for (const s of sessions.all()) if (s.Name === name) sessions.remove(s.Key);
+    sessions.remove(...sessions.all().filter((s) => s.Name === name).map((s) => s.Key));
   }
 
   const done = Outcome.make({ Ok: true, Problem: '' });
@@ -117,6 +145,7 @@ export function accounts(store, site, options = {}) {
       const account = Account.make({ Name: v.Name, Display: v.Display, Salt: salt, Hash: await hash_of(v.Password, salt), Joined: now() });
       if (people.get(v.Name)) return refused('That name is taken. Try another.');   //  taken while hashing
       if (!people.put(account)) return refused('This site has as many accounts as it can hold.');
+      end_all(v.Name);   //  none should be left from an earlier account of the name; if one is, it is not theirs
       ctx.set_session(start(v.Name));
       return done;
     });
@@ -125,14 +154,14 @@ export function accounts(store, site, options = {}) {
       if (too_many(`name:${v.Name}`, 5, false) || too_many(`ip:${ctx.ip}`, 30, false)) {
         return refused('Too many tries. Wait a quarter of an hour.');
       }
+      too_many(`name:${v.Name}`, 5, true);
+      too_many(`ip:${ctx.ip}`, 30, true);
       const account = people.get(v.Name);
       const hash = await hash_of(v.Password, account ? account.Salt : dummy_salt);
       const right = account !== undefined && timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(account.Hash, 'hex'));
-      if (!right) {
-        too_many(`name:${v.Name}`, 5, true);
-        too_many(`ip:${ctx.ip}`, 30, true);
-        return refused('That name and password do not match.');
-      }
+      // Deleted, or given another password, while hashing: that one is no longer right.
+      if (!right || !still(account)) return refused('That name and password do not match.');
+      forgive(`ip:${ctx.ip}`);
       failures.delete(`name:${v.Name}`);
       ctx.set_session(start(account.Name));
       return done;
@@ -155,7 +184,10 @@ export function accounts(store, site, options = {}) {
       if (!(await matches(me, v.Old))) return refused('The present password is not right.');
       if (v.New.toLowerCase().includes(me.Name)) return refused('The password must not contain the name.');
       const salt = randomBytes(16).toString('hex');
-      people.put(Account.with(me, { Salt: salt, Hash: await hash_of(v.New, salt) }));
+      const hash = await hash_of(v.New, salt);
+      const present = still(me);   //  deleted or changed while hashing?
+      if (!present) return refused('The present password is not right.');
+      people.put(Account.with(present, { Salt: salt, Hash: hash }));
       end_all(me.Name);            //  every other browser is signed out
       ctx.set_session(start(me.Name));
       return done;
@@ -163,7 +195,7 @@ export function accounts(store, site, options = {}) {
 
     api.post('/api/account/delete', Confirm, async (ctx, v) => {
       const me = need(ctx);
-      if (!(await matches(me, v.Password))) return refused('The password is not right.');
+      if (!(await matches(me, v.Password)) || !still(me)) return refused('The password is not right.');
       end_all(me.Name);
       people.remove(me.Name);
       for (const f of on_gone) f(me.Name);

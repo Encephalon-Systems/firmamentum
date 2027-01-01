@@ -8,7 +8,7 @@ import {
   New_Topic, New_Reply, Reply_Edit, Which, Lock,
 } from '../../shared/types.js';
 import { Refusal } from '../http.mjs';
-import { done, refused, display_of, rate, number_in, page_of } from './common.mjs';
+import { done, refused, display_of, longer_than, rate, number_in, page_of } from './common.mjs';
 
 const Stored_Topic = record('Stored_Topic', {
   Id: Positive, Category: Category_Key, Title: Topic_Title, Author: string_type('Topic_Owner', { max: 20 }),
@@ -47,7 +47,7 @@ export function install(o) {
     Text: r.Deleted ? '' : r.Text, Posted: r.Posted, Edited: r.Edited, Deleted: r.Deleted,
   });
   /** @param {string} text */
-  const fits = (text) => (text.trim() === '' ? 'Write something first.' : text.length > limit ? `A post is at most ${limit} characters.` : null);
+  const fits = (text) => (text.trim() === '' ? 'Write something first.' : longer_than(text, limit) ? `A post is at most ${limit} characters.` : null);
 
   o.api.get('/api/forum/categories', Categories, () => Categories.make(o.site.Categories.map((/** @type {any} */ c) => category(c.Key))));
 

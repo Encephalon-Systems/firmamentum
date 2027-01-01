@@ -10,8 +10,17 @@ export const refused = (problem) => Outcome.make({ Ok: false, Problem: problem }
 /** The name shown for NAME: its account's display name, or a plain word once it is gone. @param {any} accounts @param {string} name */
 export function display_of(accounts, name) {
   if (name === '') return 'Someone who left';
-  return accounts.get(name)?.Display ?? 'Someone who left';
+  const account = accounts.get(name);
+  return account ? shown_name(account) : 'Someone who left';
 }
+
+/** What ACCOUNT is called: its display name, or its own name if that is only spaces (a link needs some text). @param {any} account */
+export function shown_name(account) {
+  return account.Display.trim() === '' ? account.Name : account.Display;
+}
+
+/** Whether TEXT is more than MOST characters, counted as its type counts them: an emoji is one. @param {string} text @param {number} most */
+export const longer_than = (text, most) => text.length > most && [...text].length > most;
 
 /**
  * A limit on how often each account may do something: at most MOST in

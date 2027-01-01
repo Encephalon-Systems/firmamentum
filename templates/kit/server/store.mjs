@@ -75,9 +75,11 @@ export function open_store(folder) {
         save();
         return true;
       },
-      /** @param {any} k */
-      remove(k) {
-        if (items.delete(k)) save();
+      /** Remove each of KEYS, in one write. @param {...any} keys */
+      remove(...keys) {
+        let changed = false;
+        for (const k of keys) if (items.delete(k)) changed = true;
+        if (changed) save();
       },
     });
     open.set(name, c);

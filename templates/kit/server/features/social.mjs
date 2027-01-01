@@ -5,7 +5,7 @@
 import { record, string_type, Positive, Time, clock } from '../../firmamentum/index.js';
 import { Name, Post, Posts, Feed, Profile, New_Post, Follow, Like, Which, New_About } from '../../shared/types.js';
 import { Refusal } from '../http.mjs';
-import { done, refused, display_of, rate } from './common.mjs';
+import { done, refused, display_of, shown_name, longer_than, rate } from './common.mjs';
 import { Account } from '../accounts.mjs';
 
 const Stored_Post = record('Stored_Post', { Id: Positive, Author: Name, Text: string_type('Stored_Post_Text', { max: 500 }), Posted: Time });
@@ -58,7 +58,7 @@ export function install(o) {
     const viewer = ctx.me?.Name ?? '';
     const { Posts: list, More } = page((p) => p.Author === name, before_of(ctx), viewer);
     return Profile.make({
-      Name: a.Name, Display: a.Display, About: a.About, Joined: a.Joined,
+      Name: a.Name, Display: shown_name(a), About: a.About, Joined: a.Joined,
       Followers: follows.all().filter((f) => f.To === name).length,
       Following: follows.all().filter((f) => f.From === name).length,
       Followed: viewer !== '' && follows.get(`${viewer}>${name}`) !== undefined,
@@ -69,7 +69,7 @@ export function install(o) {
   o.api.post('/api/social/posts/new', New_Post, (ctx, v) => {
     const me = o.accounts.need(ctx);
     if (v.Text.trim() === '') return refused('Write something first.');
-    if (v.Text.length > limit) return refused(`A post is at most ${limit} characters.`);
+    if (longer_than(v.Text, limit)) return refused(`A post is at most ${limit} characters.`);
     often(me.Name);
     if (!posts.put(Stored_Post.make({ Id: posts.next_id(), Author: me.Name, Text: v.Text, Posted: now() }))) {
       return refused('This site has as many posts as it can hold.');

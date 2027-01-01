@@ -3,7 +3,7 @@
 
 import { component, h, form, text_field, string_type } from '../firmamentum/index.js';
 import {
-  Name, Display, Password, Sign_Up, Sign_In, New_Password, New_Display, Confirm, New_About, Nothing,
+  Name, Chosen_Display, Password, Sign_Up, Sign_In, New_Password, New_Display, Confirm, New_About, Nothing,
 } from '../shared/types.js';
 import { app } from './shell.js';
 import { form_page } from './parts.js';
@@ -18,7 +18,8 @@ const Sign_In_Form = form('Sign_In_Form', {
 const Sign_Up_Form = form('Sign_Up_Form', {
   Name: text_field(Name, { label: 'Name', autocomplete: 'username', hint: '3 to 20 small letters, digits or _. You sign in with it.',
     says: 'Name: 3 to 20 small letters, digits or _' }),
-  Display: text_field(Display, { label: 'Name to show', autocomplete: 'nickname', hint: 'What others see. You can change it.' }),
+  Display: text_field(Chosen_Display, { label: 'Name to show', autocomplete: 'nickname', hint: 'What others see. You can change it.',
+    says: 'Name to show: 1 to 40 characters, not only spaces' }),
   Password: text_field(Password, { label: 'Password', input: 'password', autocomplete: 'new-password', hint: 'At least 10 characters.',
     says: 'Password: at least 10 characters' }),
 });
@@ -47,7 +48,7 @@ const Join_Page = form_page('Join_Page', {
   below: () => h('p', null, 'Already have an account? ', app.link('Sign_In', null, 'Sign in')),
 });
 
-const Display_Form = form('Display_Form', { Display: text_field(Display, { label: 'Name to show' }) });
+const Display_Form = form('Display_Form', { Display: text_field(Chosen_Display, { label: 'Name to show', says: 'Name to show: 1 to 40 characters, not only spaces' }) });
 const Display_Page = form_page('Display_Part', {
   form: Display_Form,
   title: 'The name others see',

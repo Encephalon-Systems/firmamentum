@@ -9,7 +9,7 @@
 import { record, string_type, Positive, Boolean, Time, clock } from '../../firmamentum/index.js';
 import { Name, Folder, Subject, Recipients, Letter_Head, Letter_Heads, Box, Letter, New_Letter, Which } from '../../shared/types.js';
 import { Refusal } from '../http.mjs';
-import { done, refused, display_of, rate, number_in, page_of } from './common.mjs';
+import { done, refused, display_of, longer_than, rate, number_in, page_of } from './common.mjs';
 
 const Stored_Letter = record('Stored_Letter', {
   Id: Positive, From: string_type('Letter_From', { max: 20 }), To: Recipients, Subject,
@@ -68,9 +68,13 @@ export function install(o) {
     const to = [...new Set(v.To)];
     if (to.length === 0) return refused('Say who the letter is for.');
     const missing = to.filter((n) => !o.accounts.get(n));
-    if (missing.length > 0) return refused(`There is nobody here called ${missing.join(', ')}.`);
+    if (missing.length > 0) {
+      // A few of them: the message has a length of its own.
+      const more = missing.length > 5 ? ` (and ${missing.length - 5} more)` : '';
+      return refused(`There is nobody here called ${missing.slice(0, 5).join(', ')}${more}.`);
+    }
     if (v.Text.trim() === '') return refused('Write something first.');
-    if (v.Text.length > limit) return refused(`A letter is at most ${limit} characters.`);
+    if (longer_than(v.Text, limit)) return refused(`A letter is at most ${limit} characters.`);
     often(me.Name);
     const id = letters.next_id();
     if (!letters.put(Stored_Letter.make({ Id: id, From: me.Name, To: Recipients.make(to), Subject: v.Subject.trim(), Text: v.Text, Sent: now() }))) {
@@ -97,7 +101,10 @@ export function install(o) {
 
   o.accounts.when_gone((name) => {
     const theirs = copies.all().filter((c) => c.Owner === name);
-    for (const c of theirs) copies.remove(c.Key);
+    copies.remove(...theirs.map((c) => c.Key));
     for (const c of theirs) forget_if_unkept(c.Letter);
+    // Letters others keep no longer name their writer: whoever takes the
+    // name next did not write them.
+    for (const l of letters.all()) if (l.From === name) letters.put(Stored_Letter.with(l, { From: '' }));
   });
 }

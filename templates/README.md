@@ -97,7 +97,8 @@ digits and `. _ / -`. Each name has its own comments.
   quarter of an hour, and thirty from one address do the same for it.
 - **Sessions** are random, sent as a cookie that page scripts cannot read
   and other sites cannot make the browser send. Only a hash of each is kept.
-  A new password signs out every other browser.
+  A new password signs out every other browser. An account may be signed in on
+  ten at once; one more signs out the oldest.
 - **Other sites** cannot act for a visitor. Every change must come from the
   site's own pages (its `Origin`) as JSON, which a form elsewhere cannot send.
 - **What anyone sends** is read into its type before anything uses it:
@@ -106,7 +107,7 @@ digits and `. _ / -`. Each name has its own comments.
 - **Files**: only the site's own files and the page code are served. Never
   `site.json`, `data/`, the server's code, a hidden file, or anything
   outside the folder.
-- **Floods**: a body over 64 KB, a request slower than 15 seconds, or more
+- **Floods**: a body over 256 KB, a request slower than 15 seconds, or more
   than 600 requests a minute from one address is refused. Each account may
   post 20 to 30 times an hour.
 - Every page is served with the strict policy: no inline scripts, no eval,

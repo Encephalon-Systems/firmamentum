@@ -5,7 +5,7 @@
 import { record, string_type, Natural, Positive, Boolean, Time, clock } from '../../firmamentum/index.js';
 import { Thread, Comment, Comments, New_Comment, Comment_Edit, Which } from '../../shared/types.js';
 import { Refusal } from '../http.mjs';
-import { done, refused, display_of, rate } from './common.mjs';
+import { done, refused, display_of, longer_than, rate } from './common.mjs';
 
 const Stored = record('Stored_Comment', {
   Id: Positive,
@@ -18,6 +18,10 @@ const Stored = record('Stored_Comment', {
   Deleted: Boolean,
 });
 const DEEPEST = 4;
+// What one thread may hold, so that it always fits in one reply: comments,
+// and text in all of them together.
+const THREAD_MOST = Comments.max;
+const THREAD_TEXT_MOST = 2_000_000;
 
 /** @param {{ api: any, store: any, accounts: any, site: any, now?: () => any }} o */
 export function install(o) {
@@ -36,6 +40,10 @@ export function install(o) {
     Id: c.Id, Parent: c.Parent, Author: c.Author, Display: c.Deleted ? '' : display_of(o.accounts, c.Author),
     Text: c.Deleted ? '' : c.Text, Posted: c.Posted, Edited: c.Edited, Deleted: c.Deleted,
   });
+  /** The comments of THREAD, oldest first. @param {string} thread */
+  const thread_of = (thread) => all.all().filter((c) => c.Thread === thread).sort((a, b) => a.Id - b.Id);
+  /** How much text is in LIST. @param {any[]} list */
+  const text_in = (list) => list.reduce((n, c) => n + c.Text.length, 0);
   /** Comment ID, and whether ME may change it. @param {any} ctx @param {number} id */
   const own = (ctx, id) => {
     const me = o.accounts.need(ctx);
@@ -48,20 +56,25 @@ export function install(o) {
   o.api.get('/api/comments', Comments, (ctx) => {
     const thread = Thread.valid(ctx.query.thread) ? ctx.query.thread : null;
     if (thread === null) throw new Refusal('That address is not right.', 400);
-    const list = all.all().filter((c) => c.Thread === thread).sort((a, b) => a.Id - b.Id);
-    return Comments.make(list.map(shown));
+    // All of it, unless it grew past the limits before there were any.
+    const list = thread_of(thread).slice(0, THREAD_MOST);
+    let room = THREAD_TEXT_MOST;
+    const end = list.findIndex((c) => (room -= c.Text.length) < 0);
+    return Comments.make((end < 0 ? list : list.slice(0, end)).map(shown));
   });
 
   o.api.post('/api/comments/new', New_Comment, (ctx, v) => {
     const me = o.accounts.need(ctx);
     if (v.Text.trim() === '') return refused('Write something first.');
-    if (v.Text.length > o.site.Limits.Comment) return refused(`A comment is at most ${o.site.Limits.Comment} characters.`);
+    if (longer_than(v.Text, o.site.Limits.Comment)) return refused(`A comment is at most ${o.site.Limits.Comment} characters.`);
     let parent = v.Parent;
     if (parent !== 0) {
       const p = all.get(parent);
       if (!p || p.Thread !== v.Thread) return refused('That comment is gone.');
       if (depth(p) >= DEEPEST) parent = p.Parent;   //  deeper than that, a reply goes beside its parent
     }
+    const list = thread_of(v.Thread);
+    if (list.length >= THREAD_MOST || text_in(list) + v.Text.length > THREAD_TEXT_MOST) return refused('This page has as many comments as it can hold.');
     often(me.Name);
     const id = all.next_id();
     if (!all.put(Stored.make({ Id: id, Thread: v.Thread, Parent: parent, Author: me.Name, Text: v.Text, Posted: now(), Edited: false, Deleted: false }))) {
@@ -74,7 +87,8 @@ export function install(o) {
     const c = own(ctx, v.Id);
     if (c.Author !== ctx.me.Name) return refused('Only its author may edit a comment.');
     if (v.Text.trim() === '') return refused('Write something first.');
-    if (v.Text.length > o.site.Limits.Comment) return refused(`A comment is at most ${o.site.Limits.Comment} characters.`);
+    if (longer_than(v.Text, o.site.Limits.Comment)) return refused(`A comment is at most ${o.site.Limits.Comment} characters.`);
+    if (text_in(thread_of(c.Thread)) - c.Text.length + v.Text.length > THREAD_TEXT_MOST) return refused('This page has as many comments as it can hold.');
     all.put(Stored.with(c, { Text: v.Text, Edited: true }));
     return done;
   });

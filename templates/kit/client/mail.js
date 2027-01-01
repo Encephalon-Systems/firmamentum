@@ -36,7 +36,7 @@ const Box_Page = component('Box_Page', {
 });
 
 /** A reply's subject: "Re: " once. @param {string} s */
-const re = (s) => (/^re:/i.test(s) ? s : `Re: ${s}`).slice(0, 200);
+const re = (s) => [.../^re:/i.test(s) ? s : `Re: ${s}`].slice(0, 200).join('');   //  by characters: never half an emoji
 
 /** The letter the next Compose page starts from (a reply), if any. */
 let starting = { To: '', Subject: '', Text: '' };
@@ -54,7 +54,7 @@ const Letter_Page = component('Letter_Page', {
       h('p', { class: 'crumbs' }, app.link('Mailbox', { Folder: 'Inbox', Page: 1 }, 'Inbox')),
       h('h1', null, l.Subject === '' ? '(no subject)' : l.Subject),
       h('dl', { class: 'head' },
-        h('dt', null, 'From'), h('dd', null, `${l.From_Display} (${l.From})`),
+        h('dt', null, 'From'), h('dd', null, l.From === '' ? l.From_Display : `${l.From_Display} (${l.From})`),
         h('dt', null, 'To'), h('dd', null, l.To.join(', ')),
         h('dt', null, 'Sent'), h('dd', null, ago(l.Sent))),
       h('div', { class: 'text' }, ...paragraphs(p.Letter.Text)),
