@@ -238,7 +238,7 @@ function read_field(f, typed) {
     if (!matches(f.type.kind === 'range' ? INTEGER_TEXT : REAL_TEXT, s)) {
       return wrong(f.type.kind === 'range' ? `${shown(s)} is not a whole number` : `${shown(s)} is not a number`);
     }
-    v = to_number(s);
+    v = to_number(s) + 0;   //  -0 is 0
   } else {
     if (!matches(DAY_TEXT, s)) return wrong(`${shown(s)} is not a day (YYYY-MM-DD)`);
     try {

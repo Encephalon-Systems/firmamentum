@@ -123,6 +123,31 @@ export function code_points(s) {
   return n;
 }
 
+/**
+ * S cut to at most MOST UTF-16 units and made well-formed Unicode: a
+ * character the cut would halve is left out, and a lone surrogate S held
+ * already becomes U+FFFD. So what is cut short is always a string a type
+ * accepts. @param {string} s @param {number} most
+ */
+export function cut_short(s, most) {
+  let out = '';
+  for (let i = 0; i < most && s[i] !== undefined; i++) {
+    const c = string_char_code_at(s, i);
+    if (c < 0xd800 || c > 0xdfff) {
+      out += s[i];
+      continue;
+    }
+    const d = string_char_code_at(s, i + 1);   //  past the end it is NaN, in no range
+    if (c <= 0xdbff && d >= 0xdc00 && d <= 0xdfff) {
+      if (i + 1 < most) out += s[i] + s[i + 1];
+      i++;
+    } else {
+      out += '\ufffd';
+    }
+  }
+  return out;
+}
+
 // ------------------------------------------------------------- lockdown
 
 let locked = false;

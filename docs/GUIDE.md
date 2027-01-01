@@ -263,7 +263,9 @@ h('article', null,
   refused, because it's usually a mistake.
 - **Attributes** are strings, numbers or booleans. `true` writes the
   attribute and `false` leaves it out, as in
-  `'aria-current': here ? 'page' : false`.
+  `'aria-current': here ? 'page' : false`. An `aria-` attribute's `true` is
+  written `"true"`; where "no" must be said too, give the word:
+  `'aria-pressed': on ? 'true' : 'false'`.
 - **Events** are `on_` and the event's name: `on_click`, `on_input`,
   `on_submit`, `on_keydown`, …. Each handler receives the browser's event.
 - **Keys** name items in a list, so that reordering moves the same elements
@@ -378,6 +380,8 @@ const sent = await api.send('POST', '/api/notices', Notice, notice, Notice);
   `max_bytes` (1 MB by default) or takes longer than `timeout_ms` (10 s).
   The error says which: its `Kind` is `Refused`, `Timed_Out`, `Too_Large`,
   `Network`, `Status`, `Not_Json` or `Wrong_Shape`.
+- **To send and not read the answer**, give `null` as the reply's type: any
+  success is `{ ok: true, value: null }`, whatever it holds.
 - **Cookies are not sent** unless you say `credentials: 'same-origin'` or
   `'include'`.
 - **Field names must match exactly.** A field the type doesn't have (even
@@ -476,6 +480,8 @@ router.go(Site.route('Home'));
   "not found" page.
 - **Links are made from routes**, so they can't point at a page that doesn't
   exist. A modified click (Ctrl, a middle click) still opens a new tab.
+- **Text in an address** can't be empty, `.` or `..`: a browser takes those as
+  steps, not names, so a route made with one is refused.
 - **`{ hash: true }`** keeps the route after a `#`, for a site of plain files
   with no server rules.
 

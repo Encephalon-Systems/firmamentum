@@ -18,7 +18,7 @@ import { record } from './records.js';
 import { enumeration, range, string_type, Positive } from './scalars.js';
 import { from_json, to_json } from './json.js';
 import {
-  freeze, own, own_keys, is_array, get_prototype, set_has, string_slice, push_own, ascii_lower, object_create, OBJECT_PROTOTYPE,
+  freeze, own, own_keys, is_array, get_prototype, set_has, string_slice, cut_short, push_own, ascii_lower, object_create, OBJECT_PROTOTYPE,
   is_plain, getter, matches,
 } from './primordials.js';
 
@@ -61,7 +61,9 @@ const CREDENTIALS = new Set(['omit', 'same-origin', 'include']);
 
 /** @param {string} kind @param {number} status @param {string} detail */
 function failure(kind, status, detail) {
-  const cut = detail.length > 500 ? `${string_slice(detail, 0, 497)}...` : detail;
+  // Well-formed whatever the reply held: a Detail its type refused would
+  // make the promise reject.
+  const cut = detail.length > 500 ? `${cut_short(detail, 497)}...` : cut_short(detail, 500);
   return freeze({ ok: false, error: Fetch_Error.make({ Kind: kind, Status: status, Detail: cut }) });
 }
 
@@ -188,7 +190,11 @@ export function fetcher(options) {
         return failure('Status', status >= 0 && status <= 999 ? status : 0, `the server answered ${status}`);
       }
       const kind = response.headers?.get?.('content-type') ?? '';
-      if (status === 204 && type === null) return freeze({ ok: true, value: null });
+      if (type === null) {
+        // The content does not matter: it is not read, whatever it is.
+        response.body?.cancel?.()?.catch?.(() => {});
+        return freeze({ ok: true, value: null });
+      }
       if (!is_json(kind)) return failure('Not_Json', status, `the reply is ${shown(kind)}, not JSON`);
       const declared = Number(response.headers?.get?.('content-length') ?? NaN);
       if (declared > max_bytes) return failure('Too_Large', status, `the reply is ${declared} bytes, more than ${max_bytes}`);
@@ -208,7 +214,6 @@ export function fetcher(options) {
       } catch (e) {
         return failure('Not_Json', status, `the reply is not JSON: ${/** @type {Error} */ (e).message}`);
       }
-      if (type === null) return freeze({ ok: true, value: null });
       try {
         return freeze({ ok: true, value: from_json(type, data) });
       } catch (e) {

@@ -14,7 +14,7 @@
 
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { brand, is_type } from './brand.js';
-import { freeze, is_safe_integer, is_integer, is_finite, matches, map_has, string_is_well_formed, code_points } from './primordials.js';
+import { freeze, is_safe_integer, is_integer, is_finite, same, own, set_own, matches, map_has, string_is_well_formed, code_points } from './primordials.js';
 
 /**
  * @typedef {{ name: string, kind: string, check: (v: any) => any, valid: (v: any) => boolean,
@@ -61,6 +61,14 @@ function make_type(name, kind, why, image, ops) {
   return brand(freeze(type));
 }
 
+/**
+ * Whether V is -0, which no type holds: it reads as 0 but is not the same
+ * value, so two records that look equal would not be. Arithmetic here
+ * gives 0 instead. @param {any} v
+ */
+const minus_zero = (v) => same(v, -0);
+const NOT_MINUS_ZERO = '-0 is not a value: use 0';
+
 // ------------------------------------------------------------- integers
 
 /**
@@ -78,11 +86,14 @@ export function range(name, first, last) {
     throw new Program_Error(`${name}: the bounds must be safe integers`);
   }
   if (first > last) throw new Program_Error(`${name}: ${first} .. ${last} is an empty range`);
+  first += 0;   //  a bound written -0 is 0
+  last += 0;
   /** @param {any} v */
   const why = (v) =>
     typeof v !== 'number' ? `${shown(v)} is not a number`
     : !is_integer(v) ? `${shown(v)} is not a whole number`
     : v < first || v > last ? `${v} is outside ${first} .. ${last}`
+    : minus_zero(v) ? NOT_MINUS_ZERO
     : null;
   // A result outside the type (bounds that are safe integers, so a result
   // too large to hold exactly is outside it too) is Constraint_Error.
@@ -108,7 +119,7 @@ export function range(name, first, last) {
     /** @param {number} a @param {number} b */
     div: (a, b) => {
       if (type.check(b) === 0) throw new Constraint_Error(`${name}: division by zero`);
-      return fits(Math.trunc(type.check(a) / b));
+      return fits(Math.trunc(type.check(a) / b) + 0);
     },
     // Ada's rem: the sign of the dividend; mod: the sign of the divisor.
     /** @param {number} a @param {number} b */
@@ -178,6 +189,7 @@ export function modular(name, modulus) {
     typeof v !== 'number' ? `${shown(v)} is not a number`
     : !is_integer(v) ? `${shown(v)} is not a whole number`
     : v < 0 || v >= modulus ? `${v} is outside 0 .. ${modulus - 1}`
+    : minus_zero(v) ? NOT_MINUS_ZERO
     : null;
   /** @param {bigint} r */
   const wrap = (r) => Number(((r % m) + m) % m);
@@ -214,7 +226,13 @@ export function modular(name, modulus) {
     /** @param {number} a */
     not: (a) => (need_bits('not'), modulus - 1 - type.check(a)),
     /** @param {number} a @param {number} n */
-    shift_left: (a, n) => (need_bits('shift_left'), wrap(BigInt(type.check(a)) << BigInt(Natural.check(n)))),
+    shift_left: (a, n) => {
+      need_bits('shift_left');
+      type.check(a);
+      // Past 32 places every bit is gone: not worked out, as the number
+      // it would make first could be larger than the memory there is.
+      return Natural.check(n) > 32 ? 0 : wrap(BigInt(a) << BigInt(n));
+    },
     /** @param {number} a @param {number} n */
     shift_right: (a, n) => (need_bits('shift_right'), Number(BigInt(type.check(a)) >> BigInt(Natural.check(n)))),
   };
@@ -313,16 +331,19 @@ export function real(name, first, last) {
   if (!is_finite(first) || !is_finite(last) || first > last) {
     throw new Program_Error(`${name}: the bounds must be finite, the first no greater than the last`);
   }
+  first += 0;   //  a bound written -0 is 0
+  last += 0;
   /** @param {any} v */
   const why = (v) =>
     typeof v !== 'number' ? `${shown(v)} is not a number`
     : !is_finite(v) ? `${v} is not a finite number`
     : v < first || v > last ? `${v} is outside ${first} .. ${last}`
+    : minus_zero(v) ? NOT_MINUS_ZERO
     : null;
   /** @type {any} */
   let type;
   /** @param {number} r */
-  const fits = (r) => type.check(r);
+  const fits = (r) => type.check(r + 0);
   const ops = {
     first,
     last,
@@ -359,7 +380,10 @@ export function string_type(name, limits = {}) {
   }
   const pattern = limits.pattern;
   if (pattern !== undefined && !(pattern instanceof RegExp)) throw new Program_Error(`${name}: the pattern must be a RegExp`);
-  const whole = pattern ? new RegExp(`^(?:${pattern.source})$`, pattern.flags.replace(/[gy]/g, '')) : null;
+  // With the m flag ^ and $ match at each line, so one good line would pass
+  // the whole string: there its ends are where no character is before or after.
+  const [start, end] = pattern?.multiline ? ['(?<![^])', '(?![^])'] : ['^', '$'];
+  const whole = pattern ? new RegExp(`${start}(?:${pattern.source})${end}`, pattern.flags.replace(/[gy]/g, '')) : null;
   /** @param {any} v */
   const why = (v) => {
     if (typeof v !== 'string') return `${shown(v)} is not a string`;
@@ -388,6 +412,9 @@ export const String_Type = string_type('String');
 /**
  * A subtype of Base whose values also satisfy Predicate (Ada 2012's
  * Dynamic_Predicate). The predicate must return exactly true or false.
+ * Base's operations come with it: those that make a value of the type
+ * (make, with, append, value...) check the predicate too, while arithmetic
+ * is the base's, as in Ada, its result checked where it is used.
  * @param {string} name
  * @param {Type} base
  * @param {(v: any) => boolean} predicate
@@ -412,5 +439,26 @@ export function subtype(name, base, predicate, says = 'its predicate') {
     throw new Program_Error(`${name}: the predicate returned ${typeof verdict}, not true or false`);
   };
   const { name: _n, kind: _k, check: _c, valid: _v, image: _i, ...ops } = /** @type {any} */ (base);
-  return make_type(name, base.kind, why, (v) => base.image(v), ops);
+  /** @type {any} */
+  let type;
+  for (const op of MAKERS) {
+    const of_base = own(ops, op);
+    if (of_base !== undefined) set_own(ops, op, (/** @type {any[]} */ ...args) => type.check(of_base(...args)));
+  }
+  if (own(ops, 'in') !== undefined) ops.in = (/** @type {any} */ v) => type.valid(v);
+  const { values, subtype: narrower } = ops;
+  if (values !== undefined) {
+    ops.values = function* () {
+      for (const v of values()) if (type.valid(v)) yield v;
+    };
+  }
+  if (narrower !== undefined) {
+    ops.subtype = (/** @type {string} */ sub_name, /** @type {number} */ lo, /** @type {number} */ hi) =>
+      subtype(sub_name, narrower(sub_name, lo, hi), predicate, says);
+  }
+  type = make_type(name, base.kind, why, (v) => base.image(v), ops);
+  return type;
 }
+
+// The operations whose result is a new value of the type itself.
+const MAKERS = ['value', 'make', 'with', 'filled', 'append', 'remove_at', 'replace_at'];

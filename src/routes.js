@@ -22,7 +22,7 @@ import { enumeration, string_type } from './scalars.js';
 import { h } from './ui.js';
 import {
   freeze, is_frozen, own, own_keys, object_create, has_own, is_array, get_prototype, set_own, push_own,
-  string_slice, matches, to_number, map_get, OBJECT_PROTOTYPE,
+  string_slice, cut_short, string_char_code_at, matches, to_number, map_get, OBJECT_PROTOTYPE,
   is_plain, set_has, set_add, map_set } from './primordials.js';
 
 const DECODE = decodeURIComponent;
@@ -32,10 +32,18 @@ const ENCODE = encodeURIComponent;
 const IDENTIFIER = /^[A-Za-z][A-Za-z0-9_]*$/;
 const SEGMENT = /^[A-Za-z0-9._~!$&'()*+,;=@-]+$/;
 const WHOLE = /^-?(0|[1-9][0-9]*)$/;
-const NUMBER = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?$/;
+const NUMBER = /^-?(0|[1-9][0-9]*)(\.[0-9]+)?(e[+-]?[0-9]+)?$/;   //  1e-7, as href writes it
 
-/** Whether P is a path on this site: one /, then no / or \\ straight after it. @param {string} p */
+/**
+ * Whether P is a path on this site: one /, then no / or \\ straight after
+ * it, and no tab or line break anywhere, which a browser drops before it
+ * reads the address (/<tab>/elsewhere.example). @param {string} p
+ */
 function on_this_site(p) {
+  for (let i = 0; p[i] !== undefined; i++) {
+    const c = string_char_code_at(p, i);
+    if (c === 9 || c === 10 || c === 13) return false;
+  }
   return p[0] === '/' && p[1] !== '/' && p[1] !== '\\';
 }
 
@@ -63,10 +71,20 @@ function segments(p) {
 }
 
 /**
+ * Whether an address can hold TEXT as one of its segments: not '' (two
+ * slashes together, which at the front name another site), and not '.' or
+ * '..', which a browser takes as steps and removes. @param {any} text
+ */
+function fits_a_segment(text) {
+  return text !== '' && text !== '.' && text !== '..';
+}
+
+/**
  * A parameter's value from its text in the address, or undefined when it
  * is not one of its type. @param {any} type @param {string} text
  */
 function param_of(type, text) {
+  if (!fits_a_segment(text)) return undefined;
   let v;
   if (type.kind === 'range' || type.kind === 'modular') {
     if (!matches(WHOLE, text)) return undefined;
@@ -83,7 +101,8 @@ function param_of(type, text) {
 /**
  * A set of routes, by name (an Ada identifier): each a path ('/about') or
  * { path, params }, where a segment ':Name' is a parameter whose type
- * params gives (a range, modular, real, enumeration or string type).
+ * params gives (a range, modular, real, enumeration or string type). Text
+ * an address cannot hold as a segment ('', '.' and '..') is refused.
  * Not_Found is the route of every other address; its parameter Path is
  * the address's path. Gives:
  *   Route                 the type of a route value: { Name, Params }
@@ -173,6 +192,15 @@ export function routes(name, table) {
     if (!Name.valid(v.Name)) return `${shown(v.Name)} is not one of its routes`;
     const entry = map_get(by_name, v.Name);
     if (!entry.params.valid(v.Params)) return `${v.Name}: its parameters are not right`;
+    return unwritable(entry, v.Params);
+  }
+
+  /** Why no address can say these parameters of a route, or null. @param {any} entry @param {any} params */
+  function unwritable(entry, params) {
+    for (let k = 0; k < entry.parts.length; k++) {
+      const p = entry.parts[k].param;
+      if (p !== null && !fits_a_segment(params[p])) return `${entry.name}.${p}: ${shown(params[p])} cannot be part of an address`;
+    }
     return null;
   }
 
@@ -200,14 +228,18 @@ export function routes(name, table) {
   /** @param {string} r @param {Record<string, any>} [params] */
   function route(r, params = {}) {
     Name.check(r);
-    return freeze({ Name: r, Params: map_get(by_name, r).params.make(params) });
+    const entry = map_get(by_name, r);
+    const made = entry.params.make(params);
+    const reason = unwritable(entry, made);
+    if (reason !== null) throw new Constraint_Error(`${name}: ${reason}`);
+    return freeze({ Name: r, Params: made });
   }
 
   /** @param {any} path */
   function match(path) {
     if (typeof path !== 'string') throw new Constraint_Error(`${name}: ${shown(path)} is not a path`);
     const p = path_part(path);
-    const not_found = () => route('Not_Found', { Path: p.length > 2048 ? string_slice(p, 0, 2048) : p });
+    const not_found = () => route('Not_Found', { Path: cut_short(p, 2048) });
     if (p[0] !== '/') return not_found();
     const segs = segments(p);
     /** @type {string[]} */

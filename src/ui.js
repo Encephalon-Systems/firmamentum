@@ -282,6 +282,8 @@ function attribute_value(tag, name, v) {
   let s;
   if (typeof v === 'boolean') {
     if (set_has(URL_ATTRIBUTES, name)) throw new Program_Error(`<${tag}>: ${name} must be an address`);
+    // An aria- attribute's true is the word: written empty it means nothing.
+    if (v && matches(ARIA_NAME, name)) return 'true';
     return v;
   } else if (typeof v === 'number') {
     if (!is_finite(v)) throw new Constraint_Error(`<${tag}>: ${name} is ${v}`);
@@ -824,6 +826,7 @@ class Runtime {
   queue;
   root;
   host;
+  gone;
 
   /**
    * @param {any} document
@@ -841,6 +844,7 @@ class Runtime {
     /** @type {any} */
     this.root = null;
     this.host = null;
+    this.gone = false;   //  once unmounted
   }
 
   /** Run F, sending what it throws to on_error. @param {() => void} f */
@@ -884,6 +888,7 @@ class Runtime {
     const state = c.state.check(c.update(inst.state, name, payload, inst.props));
     const root = render_view(c, inst.props, state, inst.send, this);
     const plan = resolve(inst.child, root, this, 0);
+    if (this.gone) return;   //  unmounted by the update itself: nothing more is shown
     const node = inst.node;
     inst.state = state;
     const before = inst.child;
@@ -891,6 +896,7 @@ class Runtime {
     if (before !== inst.child) retire(before);
     inst.node = inst.child.node;
     if (node !== inst.node) this.replace_node(node, inst.node);
+    if (this.gone) retire(this.root);   //  unmounted while the page changed: what was shown since goes too
   }
 
   /** A component's root changed: so does every node that showed it. @param {any} from @param {any} to */
@@ -968,7 +974,6 @@ export function mount(c, props, host, options = {}) {
   rt.host = host;
   while (host.firstChild) host.removeChild(host.firstChild);
   host.appendChild(rt.root.node);
-  let mounted = true;
   return Object.freeze({
     /** A message for the top component, from outside the page. @param {string} name @param {any} [payload] */
     send(name, payload) {
@@ -976,19 +981,38 @@ export function mount(c, props, host, options = {}) {
     },
     /** New props: checked, every view computed, then the page changed. @param {Record<string, any>} next */
     set_props(next) {
-      if (!mounted) throw new Program_Error(`${c.name}: unmounted`);
+      if (rt.gone) throw new Program_Error(`${c.name}: unmounted`);
       if (rt.busy || rt.viewing > 0) throw new Program_Error(`${c.name}: set_props during a change`);
       const nv = h(c, next);
       const p = resolve(rt.root, nv, rt, 0);
+      if (rt.gone) return;   //  unmounted by a view
       const node = rt.root.node;
-      rt.root = commit(p, rt);
-      if (rt.root.node !== node) host.replaceChild(rt.root.node, node);
+      // Busy while the page changes: taking a field away blurs it, and a
+      // message its handler sends then waits until the change is whole.
+      rt.busy = true;
+      try {
+        rt.root = commit(p, rt);
+        if (rt.root.node !== node && node.parentNode === host) host.replaceChild(rt.root.node, node);
+        if (rt.gone) retire(rt.root);
+      } finally {
+        rt.busy = false;
+      }
+      rt.drain();
     },
     unmount() {
-      if (!mounted) return;
-      mounted = false;
-      retire(rt.root);
-      if (rt.root.node.parentNode === host) host.removeChild(rt.root.node);
+      if (rt.gone) return;
+      rt.gone = true;
+      // Busy, for the same reason; what is sent as the page goes is for
+      // components no longer there, and is dropped.
+      const busy = rt.busy;
+      rt.busy = true;
+      try {
+        if (rt.root.node.parentNode === host) host.removeChild(rt.root.node);
+      } finally {
+        retire(rt.root);
+        rt.queue.length = 0;
+        rt.busy = busy;
+      }
     },
     /** The top component's state, for tests and debugging. */
     state: () => rt.root.state,

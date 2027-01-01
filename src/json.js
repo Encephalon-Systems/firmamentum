@@ -94,7 +94,8 @@ export function from_json(type, data, where = type?.name ?? 'value') {
       return type.make(d.Name, from_json(params_type, d.Params, `${where}.Params`));
     }
     default:
-      return at(where, () => type.check(data));
+      // JSON can say -0, and some servers do: it is 0 here.
+      return at(where, () => type.check(data === 0 ? 0 : data));
   }
 }
 

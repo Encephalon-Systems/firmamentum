@@ -97,7 +97,7 @@ export function scrolling_rows(spec) {
     ...attributes,
     on_scroll: (/** @type {any} */ e) => {
       const top = e?.target?.scrollTop;
-      if (typeof top === 'number' && top >= 0 && top <= 10_000_000) on_scroll(math_floor(top));
+      if (typeof top === 'number' && top >= 0 && top <= 10_000_000) on_scroll(math_floor(top) + 0);   //  never -0
     },
   }, rows);
 }
