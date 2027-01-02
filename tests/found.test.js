@@ -7,6 +7,8 @@ import {
 } from '../src/index.js';
 import { cut_short } from '../src/primordials.js';
 import { Fake_Document } from './fake_dom.js';
+import * as F from '../src/index.js';
+import { render } from '../src/testing.js';
 
 const zero = (v, why) => A.ok(Object.is(v, 0), why);
 
@@ -260,4 +262,194 @@ test('to_json writes the value, whatever toJSON is planted on a prototype', () =
   }
   A.deepEqual(got, [text, '[1,2]', '[1,2,3]', '{"Name":"Post","Params":{"Id":7}}']);
   A.ok(All.equal(from_json(All, JSON.parse(text)), v));
+});
+
+// ------------------------------------------------ the third hunt
+
+const Flag = F.record('Found_Flag', { On: F.Boolean });
+const Blank = F.record('Found_Empty', {});
+const still = { state: Blank, init: () => Blank.make({}), messages: {}, update: (s) => s };
+
+test('ui: a child that becomes another element leaves nothing of the old one', () => {
+  const Child = F.component('Swap_Child', { ...still, props: Flag, view: (p) => (p.On ? F.h('ul', null, F.h('li', null, 'item')) : F.h('p', null, 'Loading')) });
+  const Wrap = F.component('Swap_Wrap', { ...still, props: Flag, view: (p) => F.h(Child, p) });
+  const Page = F.component('Swap_Page', { ...still, props: Flag, view: (p) => F.h('main', null, F.h('b', null, 'x'), F.h(Child, p), F.h(Wrap, p), F.h('i', null, 'y')) });
+  const page = render(Page, { On: false });
+  page.set_props({ On: true });
+  const list = '<ul><li>item</li></ul>';
+  A.equal(page.html(), `<div><main><b>x</b>${list}${list}<i>y</i></main></div>`);
+  page.set_props({ On: false });
+  A.equal(page.html(), '<div><main><b>x</b><p>Loading</p><p>Loading</p><i>y</i></main></div>');
+  A.deepEqual(page.errors, []);
+});
+
+test('ui: what is mounted where something was takes its place, timers and all', () => {
+  const S = F.record('Ticks_State', { N: F.Natural });
+  const Ticks = F.component('Ticks', { props: Blank, state: S, init: () => S.make({ N: 0 }), messages: { Tick: F.Time }, update: (s) => S.make({ N: s.N + 1 }), every: { Tick: F.seconds(1) }, view: (_p, s) => F.h('p', null, String(s.N)) });
+  const document = new Fake_Document();
+  const host = document.createElement('div');
+  let running = 0;
+  const timers = { set_interval: () => ++running, clear_interval: () => running--, now: () => 0 };
+  const first = F.mount(Ticks, {}, host, { document, timers });
+  const second = F.mount(Ticks, {}, host, { document, timers });
+  A.equal(running, 1);
+  A.throws(() => first.send('Tick', F.time_of(0)), /not on the page/);
+  first.unmount();                     //  again does nothing, and takes nothing of the second's
+  A.equal(host.html, '<div><p>0</p></div>');
+  second.unmount();
+  A.equal(running, 0);
+});
+
+test('ui: a property the view no longer gives goes back to none', () => {
+  const Page = F.component('Left_Out', {
+    ...still, props: Flag,
+    view: (p) => F.h('form', null,
+      F.h('input', { type: 'checkbox', 'aria-label': 'a', ...(p.On ? { checked: true } : {}) }),
+      F.h('input', { type: 'text', 'aria-label': 'b', ...(p.On ? { value: 'typed' } : {}) }),
+      F.h('textarea', { 'aria-label': 'c', ...(p.On ? { value: 'more' } : {}) }),
+      F.h('select', { 'aria-label': 'd' }, F.h('option', { ...(p.On ? { selected: true, value: 'v' } : {}) }, 'one'))),
+  });
+  const page = render(Page, { On: true });
+  A.equal(page.find('input').checked, true);
+  page.set_props({ On: false });
+  A.equal(page.find('input').checked, false);
+  A.equal(page.find('input', 1).value, '');
+  A.equal(page.find('input', 1).hasAttribute('value'), false);
+  A.equal(page.find('textarea').value, '');
+  A.equal(page.find('option').selected, false);
+  A.equal(page.find('option').value, 'v', 'an option without one is its text: the browser says');
+  page.find('input', 1).value = 'typed by hand';
+  page.set_props({ On: false });
+  A.equal(page.find('input', 1).value, 'typed by hand', 'one the view never gave is the visitor\'s');
+});
+
+test('ui: a file field takes no value, said before the page changes', () => {
+  A.throws(() => F.h('input', { type: 'FILE', 'aria-label': 'f', value: 'x' }), /only the visitor can choose its file/);
+  F.h('input', { type: 'file', 'aria-label': 'f', value: '' });
+  F.h('input', { type: 'file', 'aria-label': 'f' });
+});
+
+test('ui: url_or_nothing gives only what h will write', () => {
+  A.equal(F.url_or_nothing('https://example.org/\ud800'), '');
+  A.equal(F.url_or_nothing('https://example.org/\u{1F600}'), 'https://example.org/\u{1F600}');
+});
+
+const Cells = F.Natural.subtype('Found_Cells', 1, 3);
+const Row = F.array_type('Found_Row', Cells, F.Natural);
+const Grid = F.array_type('Found_Grid', Cells, Row);
+
+test('arrays: one array in many places is a copy in each', () => {
+  const row = Row.filled(0);
+  const g = Grid.filled(row);
+  g.get(1).set(1, 9);
+  A.deepEqual([g.get(1).get(1), g.get(2).get(1), row.get(1)], [9, 0, 0]);
+  A.equal(g.to_list().length, 3);
+  const Only = F.record('Found_Only', { Row });
+  const o = F.array_type('Found_Onlys', Cells, Only).filled(Only.make({ Row: Row.filled(1) }));
+  o.get(1).Row.set(1, 9);
+  A.equal(o.get(2).Row.get(1), 1);
+  // Through a record and a list, and a type narrowed from the array's.
+  const Held = F.record('Found_Held', { Row, N: F.Natural });
+  const Many = F.list_type('Found_Many', Held, { max: 3 });
+  const Narrow = F.subtype('Found_Narrow', Row, (r) => r.get(1) < 9);
+  const pair = F.array_type('Found_Pair', Cells, Narrow).filled(Narrow.filled(1));
+  pair.get(1).set(2, 5);
+  A.equal(pair.get(2).get(2), 1);
+  const Nest = F.array_type('Found_Nest', Cells, Many);
+  const n = Nest.filled(Many.make([Held.make({ Row: Row.filled(1), N: 7 })]));
+  n.get(1)[0].Row.set(1, 9);
+  A.equal(n.get(2)[0].Row.get(1), 1);
+  A.ok(Many.valid(n.get(2)));
+});
+
+test('records: a default array is each record\'s own', () => {
+  const given = Row.filled(0);
+  const T = F.record('Found_Default', { Row: { type: Row, default: given }, Grid: { type: Grid, default: Grid.filled(given, { constant: true }) } });
+  const a = T.make({});
+  a.Row.set(1, 9);
+  given.set(2, 9);
+  const b = T.make({});
+  A.deepEqual([b.Row.get(1), b.Row.get(2)], [0, 0]);
+  A.ok(Grid.is_constant(b.Grid), 'a constant stays one');
+});
+
+test('routes: plain text comes before a parameter, whatever the order', () => {
+  const Id = { Id: F.string_type('Found_Id', { min: 1 }) };
+  for (const table of [{ Post: { path: '/p/:Id', params: Id }, New: '/p/new' }, { New: '/p/new', Post: { path: '/p/:Id', params: Id } }]) {
+    const R = F.routes('R', table);
+    A.equal(R.match(R.href('New')).Name, 'New');
+    A.equal(R.match('/p/newer').Name, 'Post');
+    A.throws(() => R.href('Post', { Id: 'new' }), /R: Post: "\/p\/new" is the address of New/);
+  }
+  // The plainest soonest: /a/:X before /:X/b, and each address leads back.
+  const Q = F.routes('Q', { Two: { path: '/:Id/b', params: Id }, One: { path: '/a/:Id', params: Id }, Home: '/' });
+  A.equal(Q.match('/a/b').Name, 'One');
+  A.equal(Q.match('/c/b').Name, 'Two');
+  A.throws(() => Q.href('Two', { Id: 'a' }), /is the address of One/);
+  A.equal(Q.href('One', { Id: 'b' }), '/a/b');
+  // With others, longer and shorter, between them.
+  const M = F.routes('M', { A: { path: '/p/:Id', params: Id }, B: '/p', C: { path: '/p/:Id/x', params: Id }, D: { path: '/:Id', params: Id }, E: '/p/new', F: '/p/new/x' });
+  for (const [at, is] of [['/p', 'B'], ['/q', 'D'], ['/p/new', 'E'], ['/p/old', 'A'], ['/p/new/x', 'F'], ['/p/old/x', 'C']]) A.equal(M.match(at).Name, is, at);
+});
+
+test('windows: a list shorter than where it is scrolled shows its last rows', () => {
+  A.deepEqual({ ...F.visible_rows({ count: 10, row_height: 20, height: 100, scroll: 1000, extra: 0 }) }, { first: 5, last: 10, before: 100, after: 0 });
+  A.deepEqual({ ...F.visible_rows({ count: 2, row_height: 20, height: 100, scroll: 1000, extra: 0 }) }, { first: 0, last: 2, before: 0, after: 0 });
+});
+
+test('fetching: a timeout a timer cannot keep is refused; what is not wanted is let go', async () => {
+  const allow = ['https://api.example/'];
+  A.throws(() => F.fetcher({ allow, timeout_ms: 2 ** 31 }), /at most 2147483647/);
+  F.fetcher({ allow, timeout_ms: 2 ** 31 - 1 });
+  for (const [init, kind] of [[{ status: 500 }, 'Status'], [{ headers: { 'Content-Type': 'text/html' } }, 'Not_JSON'], [{ headers: { 'Content-Type': 'application/json', 'Content-Length': '99999999' } }, 'Too_Large']]) {
+    let cancelled = 0;
+    const body = new ReadableStream({ cancel() { cancelled++; } });
+    const r = await F.fetcher({ allow, fetch: async () => new Response(body, init) }).get('https://api.example/x', Flag);
+    A.equal(r.ok, false);
+    A.equal(cancelled, 1, `${kind}: ${r.error.Kind}`);
+  }
+});
+
+test('json: a type narrowed from Time reads a date as Time does', () => {
+  const Recent = F.subtype('Recent', F.Time, (t) => t.Milliseconds > 0);
+  const Later = F.subtype('Later', Recent, (t) => t.Milliseconds > 1000);
+  A.equal(F.from_json(Later, '2026-01-01T00:00:00Z').Milliseconds, Date.UTC(2026, 0, 1));
+  A.throws(() => F.from_json(Later, '1969-01-01T00:00:00Z', 'when'), /when: .*Later|when: .*Recent/);
+  A.throws(() => F.from_json(Later, 'soon', 'when'), /when: /);
+});
+
+test('json: an array of the wrong length is refused before its elements are read', () => {
+  A.throws(() => F.from_json(Row, [1, 2, 'x', 4], 'row'), /row: 4 elements given, 3 needed/);
+});
+
+test('testing: a click does what a browser\'s does', () => {
+  const S = F.record('Clicks', { Log: F.string_type('Click_Log') });
+  const Page = F.component('Clicked', {
+    props: Blank, state: S, init: () => S.make({ Log: '' }), messages: { Did: F.string_type('Click_Did') }, update: (s, _m, v) => S.make({ Log: s.Log + v }),
+    view: (_p, _s, send) => F.h('div', { on_click: () => send('Did', 'o') },
+      F.h('button', { disabled: true, on_click: () => send('Did', 'x') }, F.h('b', { id: 'inner' }, 'no')),
+      F.h('button', { id: 'yes', on_click: () => send('Did', 'y') }, 'yes'),
+      F.h('button', { id: 'only', on_click: (e) => { e.stopPropagation(); send('Did', 's'); } }, 'only'),
+      F.h('fieldset', { disabled: true }, F.h('input', { 'aria-label': 'f', on_input: () => send('Did', 'i'), on_change: () => send('Did', 'c'), on_focus: () => {} })),
+      F.h('form', { on_submit: () => send('Did', 'f') }, F.h('button', { type: 'submit' }, F.h('b', { id: 'go' }, 'go')), F.h('button', { type: 'submit', id: 'stop', on_click: (e) => e.preventDefault() }, 'stop'))),
+  });
+  const page = render(Page, {});
+  const after = (f) => {
+    const before = page.state().Log.length;
+    f();
+    return page.state().Log.slice(before);
+  };
+  A.equal(after(() => page.click(page.find('button'))), '');
+  A.equal(after(() => page.click(page.find('#inner'))), '');
+  A.equal(after(() => page.click(page.find('#yes'))), 'yo');
+  A.equal(after(() => page.click(page.find('#only'))), 's');
+  A.equal(after(() => page.click(page.find('#go'))), 'of');
+  A.equal(after(() => page.click(page.find('#stop'))), 'o');
+  const field = page.find('input');
+  A.equal(after(() => { page.type(field, 'x'); page.tick(field); page.choose(field, 'x'); }), '');
+  A.deepEqual([field.value, field.checked], ['', false]);
+  let heard = 0;
+  page.find('fieldset').addEventListener('focus', () => heard++);
+  field.fire('focus');
+  A.equal(heard, 0, 'focus stays where it is');
 });

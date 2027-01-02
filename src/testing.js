@@ -90,6 +90,9 @@ class Fake_Style {
   }
 }
 
+/** The events a browser gives to their own element only. */
+const STAYS = new Set(['focus', 'blur', 'scroll', 'load', 'error', 'mouseenter', 'mouseleave', 'pointerenter', 'pointerleave', 'toggle', 'invalid']);
+
 export class Fake_Element extends Fake_Node {
   /** @param {Fake_Document} doc @param {string} tag */
   constructor(doc, tag) {
@@ -173,10 +176,24 @@ export class Fake_Element extends Fake_Node {
   removeEventListener(type, f) {
     this.listeners.get(type)?.delete(f);
   }
-  /** Fire an event of Type here, with Extra as its fields. @param {string} type @param {Record<string, any>} [extra] */
+  /**
+   * Fire an event of Type here, with Extra as its fields: this element
+   * hears it, then each one around it, as in a browser (only this one,
+   * for the kinds a browser does not pass on).
+   * @param {string} type @param {Record<string, any>} [extra]
+   */
   fire(type, extra = {}) {
-    const event = { type, target: this, button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...extra };
-    for (const f of [...(this.listeners.get(type) ?? [])]) f(event);
+    let stopped = false;
+    const event = {
+      type, target: this, button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { stopped = true; }, ...extra,
+    };
+    /** @type {Fake_Element | null} */
+    let at = this;
+    while (at !== null && !stopped) {
+      for (const f of [...(at.listeners.get(type) ?? [])]) f(event);
+      at = STAYS.has(type) ? null : at.parentNode;
+    }
     return event;
   }
   /** Its text, and its children's, as a reader sees it. @returns {string} */
@@ -265,6 +282,9 @@ function label_text(e) {
   return e.childNodes.map(label_text).join('');
 }
 
+/** What a browser lets be disabled. */
+const CAN_DISABLE = new Set(['button', 'input', 'select', 'textarea', 'fieldset']);
+
 /** Text with its runs of spaces and line breaks as one space, and none at the ends. @param {string} s */
 const squeeze = (s) => s.replace(/\s+/g, ' ').trim();
 
@@ -282,7 +302,8 @@ const squeeze = (s) => s.replace(/\s+/g, ' ').trim();
  *   text_of(element?)   its text, squeezed (by default the whole page's)
  *   html()
  *   click(el), type(el, text), tick(el, ticked?), choose(el, value),
- *   submit(el), scroll(el, top)   what a user does
+ *   submit(el), scroll(el, top)   what a user does (to a disabled field or
+ *                    button, or what is in one, nothing happens)
  *   advance(ms), now()   the clock
  * @param {any} c
  * @param {Record<string, any>} props
@@ -322,6 +343,14 @@ export function render(c, props, options = {}) {
     return e;
   };
 
+  /** Whether EL is disabled, or in a button or fieldset that is. @param {Fake_Element} el */
+  const disabled = (el) => {
+    /** @type {Fake_Element | null} */
+    let e = el;
+    while (e && !(CAN_DISABLE.has(e.tagName) && e.hasAttribute('disabled'))) e = e.parentNode;
+    return e !== null;
+  };
+
   const page = {
     root,
     document,
@@ -358,28 +387,32 @@ export function render(c, props, options = {}) {
     html: () => root.html,
     /** @param {Fake_Element} el */
     click(el) {
-      need(el, 'click').fire('click');
-      if (el.tagName === 'button' && el.getAttribute('type') === 'submit' && !el.hasAttribute('disabled')) {
-        const f = form_of(el);
+      if (disabled(need(el, 'click'))) return;
+      const event = el.fire('click');
+      /** @type {Fake_Element | null} */
+      let b = el;
+      while (b && b.tagName !== 'button') b = b.parentNode;
+      if (b && b.getAttribute('type') === 'submit' && !event.defaultPrevented) {
+        const f = form_of(b);
         if (f) f.fire('submit');
       }
     },
     /** @param {Fake_Element} el @param {string} text */
     type(el, text) {
-      need(el, 'type');
+      if (disabled(need(el, 'type'))) return;
       el.value = text;
       el.fire('input');
     },
     /** @param {Fake_Element} el @param {boolean} [ticked] */
     tick(el, ticked = !el?.checked) {
-      need(el, 'tick');
+      if (disabled(need(el, 'tick'))) return;
       el.checked = ticked;
       el.fire('click');
       el.fire('change');
     },
     /** @param {Fake_Element} el @param {string} value */
     choose(el, value) {
-      need(el, 'choose');
+      if (disabled(need(el, 'choose'))) return;
       el.value = value;
       el.fire('change');
     },

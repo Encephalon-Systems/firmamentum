@@ -7,7 +7,7 @@ import {
   Topic_Title, Forum_Text,
 } from '../shared/types.js';
 import { app } from './shell.js';
-import { form_page, ago, pager, paragraphs } from './parts.js';
+import { form_page, ago, pager, paragraphs, acting } from './parts.js';
 
 const Problem_Text = string_type('Forum_Problem', { max: 300 });
 
@@ -72,19 +72,13 @@ const Edit_Form = form('Post_Edit_Form', { Text: text_field(Forum_Text, { label:
 const Topic_Props = record('Topic_Props', { Page: Thread_Page, Me });
 const Topic_State = record('Topic_State', { Reply: Reply_Form.Draft, Editing: Natural, Edit: Edit_Form.Draft, Problem: Problem_Text, Busy: Boolean });
 
-/** @param {Function} send @param {Promise<any>} doing @param {() => void} then */
-function acting(send, doing, then) {
-  send('Start');
-  doing.then((r) => (r.Ok ? then() : send('Failed', r.Problem)));
-}
-
 const Topic_View = component('Topic_View', {
   props: Topic_Props,
   state: Topic_State,
   init: () => Topic_State.make({ Reply: Reply_Form.empty(), Editing: 0, Edit: Edit_Form.empty(), Problem: '', Busy: false }),
   messages: {
     Reply_Edit: Reply_Form.Edit, Reply_Invalid: null, Edit_Of: Natural, Edit_Edit: Edit_Form.Edit, Edit_Invalid: null,
-    Start: null, Failed: Problem_Text,
+    Start: null, Failed: Problem_Text, Replied: null, Changed: null, Done: null,
   },
   update(s, m, v, p) {
     switch (m) {
@@ -97,6 +91,9 @@ const Topic_View = component('Topic_View', {
       case 'Edit_Edit': return Topic_State.with(s, { Edit: Edit_Form.edit(s.Edit, v) });
       case 'Edit_Invalid': return Topic_State.with(s, { Edit: Edit_Form.tried(s.Edit) });
       case 'Start': return Topic_State.with(s, { Busy: true, Problem: '' });
+      case 'Replied': return Topic_State.with(s, { Reply: Reply_Form.empty(), Busy: false });
+      case 'Changed': return Topic_State.with(s, { Editing: 0, Busy: false });
+      case 'Done': return Topic_State.with(s, { Busy: false });
       default: return Topic_State.with(s, { Busy: false, Problem: v });
     }
   },
@@ -108,7 +105,7 @@ const Topic_View = component('Topic_View', {
       h('p', { class: 'crumbs' }, app.link('Forum', null, 'Forum'), ' › ', app.link('Category', { Key: t.Category, Page: 1 }, 'Back to the topics')),
       h('h1', null, t.Title, t.Locked ? h('span', { class: 'locked' }, ' (locked)') : null),
       p.Me.Admin ? h('p', { class: 'actions' }, h('button', {
-        class: 'link', on_click: () => acting(send, app.act('/api/forum/lock', Lock, Lock.make({ Id: t.Id, Locked: !t.Locked })), () => app.reload()),
+        class: 'link', on_click: () => acting(send, app.act('/api/forum/lock', Lock, Lock.make({ Id: t.Id, Locked: !t.Locked })), 'Done'),
       }, t.Locked ? 'Unlock the topic' : 'Lock the topic')) : null,
       s.Problem !== '' ? h('p', { class: 'problem', role: 'alert' }, s.Problem) : null,
       h('ol', { class: 'posts' }, p.Page.Replies.map((r) => h('li', { key: r.Id, class: 'post', id: `post-${r.Id}` },
@@ -118,20 +115,23 @@ const Topic_View = component('Topic_View', {
             ? Edit_Form.view(s.Edit, {
               edit: (/** @type {any} */ e) => send('Edit_Edit', e),
               invalid: () => send('Edit_Invalid'),
-              submit: (/** @type {any} */ v) => acting(send, app.act('/api/forum/replies/edit', Reply_Edit, Reply_Edit.make({ Id: r.Id, Text: v.Text })), () => app.reload()),
+              submit: (/** @type {any} */ v) => acting(send, app.act('/api/forum/replies/edit', Reply_Edit, Reply_Edit.make({ Id: r.Id, Text: v.Text })), 'Changed'),
             }, { submit_label: 'Save', busy: s.Busy, id: `edit-${r.Id}` })
             : h('div', { class: 'text' }, ...paragraphs(r.Text)),
           p.Me.Signed_In && (r.Author === p.Me.Name || p.Me.Admin) ? h('p', { class: 'actions' },
             r.Author === p.Me.Name ? h('button', { class: 'link', on_click: () => send('Edit_Of', s.Editing === r.Id ? 0 : r.Id) }, s.Editing === r.Id ? 'Cancel' : 'Edit') : null,
-            h('button', { class: 'link danger', on_click: () => acting(send, app.act('/api/forum/replies/delete', Which, Which.make({ Id: r.Id })), () => app.reload()) }, 'Delete')) : null)))),
+            h('button', { class: 'link danger', on_click: () => acting(send, app.act('/api/forum/replies/delete', Which, Which.make({ Id: r.Id })), 'Done') }, 'Delete')) : null)))),
       pager(p.Page.Page, p.Page.Pages, (n) => app.router.link(here(n), {}, n < p.Page.Page ? 'Earlier' : 'Later')),
       can_reply
         ? h('section', { class: 'reply' }, h('h2', null, 'Reply'), Reply_Form.view(s.Reply, {
           edit: (/** @type {any} */ e) => send('Reply_Edit', e),
           invalid: () => send('Reply_Invalid'),
           submit: (/** @type {any} */ v) => acting(send, app.act('/api/forum/replies/new', New_Reply, New_Reply.make({ Topic: t.Id, Text: v.Text })),
-            // To the last page: the opening post, the replies and this one.
-            () => app.go(here(Math.ceil((t.Replies + 2) / 20)))),
+            'Replied', () => {
+              // To the last page: the opening post, the replies and this one.
+              const last = here(Math.ceil((t.Replies + 2) / 20));
+              return app.at(last) ? app.reload() : app.go(last);
+            }),
         }, { submit_label: 'Post the reply', busy: s.Busy }))
         : !p.Me.Signed_In ? h('p', null, app.link('Sign_In', null, 'Sign in'), ' to reply.') : h('p', null, 'This topic is locked.'));
   },

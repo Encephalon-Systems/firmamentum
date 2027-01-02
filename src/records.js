@@ -15,7 +15,7 @@
 
 import { Constraint_Error, Program_Error, shown } from './errors.js';
 import { contracts_enabled } from './contracts.js';
-import { brand, is_type } from './brand.js';
+import { brand, is_type, set_copier, copier_of } from './brand.js';
 import {
   freeze, is_frozen, map_get, set_own, push_own, copy_part, same, is_integer, get_prototype, own_keys, own_descriptor, has_own, object_create, is_array, is_safe_integer,
   OBJECT_PROTOTYPE, ARRAY_PROTOTYPE, matches, map_has, weak_map_get, weak_map_set, weak_map_has, weak_set_add, weak_set_has,
@@ -28,6 +28,15 @@ function need_name(name) {
   if (typeof name !== 'string' || !matches(/^[A-Za-z][A-Za-z0-9_]*$/, name) || matches(/__|_$/, name)) {
     throw new Program_Error(`a type's name must be an Ada identifier, not ${shown(name)}`);
   }
+}
+
+/**
+ * V, of TYPE, as a value that shares no array with it: V itself when it
+ * holds none. @param {Type} type @param {any} v
+ */
+function own_copy(type, v) {
+  const copy = copier_of(type);
+  return copy === undefined ? v : copy(v);
 }
 
 /** @param {any} v */
@@ -67,7 +76,8 @@ export function record(name, fields, aspects = {}) {
       } catch (e) {
         throw new Program_Error(`${name}.${field}: the default is not a ${d.type.name}`);
       }
-      spec.set(field, { type: d.type, has_default: true, default: d.default });
+      // Its own copy of an array: changing the one given changes no default.
+      spec.set(field, { type: d.type, has_default: true, default: own_copy(d.type, d.default) });
     } else {
       throw new Program_Error(`${name}.${field}: not a type`);
     }
@@ -125,7 +135,7 @@ export function record(name, fields, aspects = {}) {
     for (let i = 0; i < field_specs.length; i++) {
       const { field, s } = field_specs[i];
       if (has_own(given, field)) set_own(out, field, given[field]);
-      else if (s.has_default) set_own(out, field, s.default);   //  else missing: why says so
+      else if (s.has_default) set_own(out, field, own_copy(s.type, s.default));   //  else missing: why says so
     }
     freeze(out);
     const reason = why(out);
@@ -176,6 +186,16 @@ export function record(name, fields, aspects = {}) {
       return true;
     },
   };
+  if (field_specs.some(({ s }) => copier_of(s.type) !== undefined)) {
+    set_copier(type, (v) => {
+      const out = object_create(OBJECT_PROTOTYPE);
+      for (let i = 0; i < field_specs.length; i++) {
+        const { field, s } = field_specs[i];
+        set_own(out, field, own_copy(s.type, v[field]));
+      }
+      return freeze(out);
+    });
+  }
   return brand(Object.freeze(type));
 }
 
@@ -285,11 +305,15 @@ export function array_type(name, index, element) {
       }
       return build(copy, opts.constant === true);
     },
-    // (others => V)
+    // (others => V): each element its own, so that changing one array in it
+    // changes no other.
     /** @param {any} v @param {{ constant?: boolean }} [opts] */
     filled(v, opts = {}) {
       element.check(v);
-      return build(new Array(length).fill(v), opts.constant === true);
+      const copy = copier_of(element);
+      const list = new Array(length).fill(v);
+      if (copy !== undefined) for (let s = 0; s < length; s++) list[s] = copy(v);
+      return build(list, opts.constant === true);
     },
     /** @param {any} v */
     check(v) {
@@ -310,6 +334,13 @@ export function array_type(name, index, element) {
     /** @param {any} a */
     is_constant: (a) => (items(a), weak_set_has(constants, a)),
   };
+  set_copier(type, (a) => {
+    const list = items(a);
+    /** @type {any[]} */
+    const out = [];
+    for (let s = 0; s < length; s++) push_own(out, own_copy(element, list[s]));
+    return build(out, weak_set_has(constants, a));
+  });
   return brand(Object.freeze(type));
 }
 
@@ -417,6 +448,14 @@ export function list_type(name, element, limits = {}) {
       return true;
     },
   };
+  if (copier_of(element) !== undefined) {
+    set_copier(type, (l) => {
+      /** @type {any[]} */
+      const out = [];
+      for (let i = 0; i < l.length; i++) push_own(out, own_copy(element, l[i]));
+      return freeze(out);
+    });
+  }
   return brand(Object.freeze(type));
 }
 

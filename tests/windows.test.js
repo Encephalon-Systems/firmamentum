@@ -10,7 +10,7 @@ test('which rows are in view', () => {
   A.deepEqual(at(10), { first: 1, last: 7, before: 10, after: 930 });
   A.deepEqual(at(500), { first: 50, last: 56, before: 500, after: 440 });
   A.deepEqual(at(950), { first: 95, last: 100, before: 950, after: 0 });
-  A.deepEqual(at(5000), { first: 100, last: 100, before: 1000, after: 0 }, 'past the end');
+  A.deepEqual(at(5000), { first: 95, last: 100, before: 950, after: 0 }, 'past the end reads as the end');
   A.deepEqual(at(500, 4), { first: 46, last: 60, before: 460, after: 400 });
   A.deepEqual(at(0, 4), { first: 0, last: 10, before: 0, after: 900 });
   A.deepEqual({ ...visible_rows({ count: 0, row_height: 10, height: 50, scroll: 0 }) }, { first: 0, last: 0, before: 0, after: 0 });

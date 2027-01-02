@@ -32,10 +32,22 @@ export const app = {
   /** @type {any} */ site: null,
   /** @type {any} */ me: null,
   /** @type {any} */ router: null,
-  /** Load and show the page for the present address again. */
-  reload: () => {},
-  /** Ask who is signed in again, then reload. */
-  refresh_me: async () => {},
+  /** Goes up by one with each page shown: whether the visitor has moved on. */
+  shown: 0,
+  /**
+   * Bring the page up to date where it stands, keeping what is typed in it.
+   * Gives '' when done, else what to tell the visitor.
+   * @type {() => Promise<string>}
+   */
+  reload: async () => '',
+  /** Show the page for the present address again, as if just opened. @type {() => void} */
+  show_again: () => {},
+  /**
+   * Ask who is signed in again, then show the page again; with KEEP, bring
+   * it up to date as reload does.
+   * @type {(keep?: boolean) => Promise<string>}
+   */
+  refresh_me: async () => '',
   /** GET PATH as a value of TYPE: { ok, value } or { ok: false, problem }. @param {string} path @param {any} type */
   async get(path, type) {
     const r = await api.get(path, type);
@@ -46,13 +58,18 @@ export const app = {
     const r = await api.send('POST', path, type, value, Outcome);
     return r.ok ? r.value : Outcome.make({ Ok: false, Problem: problem_of(r.error) });
   },
+  /** Whether ROUTE is the present address. @param {any} route */
+  at: (route) => Site_Routes.equal(route, app.router.current()),
   /** Go to ROUTE; to the page already shown, load it afresh. @param {any} route */
-  go: (route) => (Site_Routes.equal(route, app.router.current()) ? app.reload() : app.router.go(route)),
+  go: (route) => (app.at(route) ? app.show_again() : app.router.go(route)),
   /** @param {string} name @param {Record<string, any>} [params] */
   route: (name, params) => Site_Routes.route(name, params),
   /** An <a> to the route NAME. @param {string} name @param {Record<string, any> | null} params @param {...any} children */
   link: (name, params, ...children) => app.router.link(Site_Routes.route(name, params ?? undefined), {}, ...children),
 };
+
+/** What to say when something was done but the page could not show it. */
+export const NOT_REFRESHED = 'That was done, but this page could not be brought up to date. Load it again to see it.';
 
 /** Words for a visitor about a failed request. @param {any} e */
 function problem_of(e) {
@@ -82,15 +99,34 @@ export async function start(o) {
   let header = null;   //  drawn with the first page, once the router can make its links
   /** @type {any} */
   let shown = null;
+  /** @type {any} */
+  let shown_route = null;       //  what SHOWN is for; null for a page that only says what is wrong
+  /** @type {any} */
+  let shown_component = null;
   let asked = 0;
 
-  /** @param {any} route */
-  async function show(route) {
+  /**
+   * Show ROUTE; with KEEP, and its page shown already, give that page its
+   * new data rather than draw it afresh. Gives what went wrong, or ''.
+   * @param {any} route @param {boolean} [keep] @returns {Promise<string>}
+   */
+  async function show(route, keep = false) {
     const mine = ++asked;
     const page = o.pages.find((p) => p.routes.includes(route.Name) && (p.feature === undefined || app.site.Features.includes(p.feature)));
     const loaded = page ? await page.load(route) : { ok: false, problem: 'There is no such page here.' };
-    if (mine !== asked) return;   //  the visitor has moved on
+    if (mine !== asked) return '';   //  the visitor has moved on
+    if (keep && shown_route !== null && Site_Routes.equal(route, shown_route)) {
+      if (!loaded.ok) return NOT_REFRESHED;
+      if (loaded.component === shown_component) {
+        shown.set_props(loaded.props);
+        header.set_props({ Me: app.me, Current: route.Name });
+        return '';
+      }
+    }
     if (shown) shown.unmount();
+    app.shown++;
+    shown_route = loaded.ok ? route : null;
+    shown_component = loaded.ok ? loaded.component : null;
     try {
       shown = loaded.ok
         ? mount(loaded.component, loaded.props, o.main)
@@ -98,6 +134,7 @@ export async function start(o) {
     } catch (e) {
       // A page that cannot be drawn says so, rather than leaving nothing.
       reportError(e);
+      shown_route = null;
       shown = mount(o.Problem_Page, { Problem: 'Something went wrong. Try again.' }, o.main);
     }
     if (header === null) header = mount(o.Header, { Me: app.me, Current: route.Name }, o.header);
@@ -107,14 +144,19 @@ export async function start(o) {
       heading.setAttribute('tabindex', '-1');
       heading.focus({ preventScroll: true });   //  a screen reader hears the new page
     }
+    return '';
   }
 
-  app.refresh_me = async () => {
+  app.refresh_me = async (keep = false) => {
     const me = await app.get('/api/account/me', Me);
+    if (!me.ok && keep) return NOT_REFRESHED;
     app.me = me.ok ? me.value : Me.make({ Signed_In: false, Name: '', Display: '', Admin: false });
-    app.reload();
+    if (keep) return app.reload();
+    app.show_again();
+    return '';
   };
-  app.reload = () => {
+  app.reload = () => show(app.router.current(), true);
+  app.show_again = () => {
     show(app.router.current());
   };
   const me = await app.get('/api/account/me', Me);

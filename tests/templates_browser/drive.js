@@ -33,6 +33,12 @@ async function fill(label, value) {
   f.value = value;
   f.dispatchEvent(new Event('input', { bubbles: true }));
 }
+/** Wait until the field labelled LABEL holds VALUE. */
+const has = async (label, value) => {
+  const f = await field(label);
+  await sleep(150);
+  await until(`${label} to hold "${value}" (it holds "${f.value}")`, () => [...document.querySelectorAll('label')].some((l) => l.textContent.trim() === label && l.control?.value === value));
+};
 /** The button (or, with LINK, the link) whose text is WORDS; the Nth of them. */
 const press = async (words, n = 0, tag = 'button') => {
   const b = await until(`a ${tag} "${words}"`, () => [...document.querySelectorAll(tag)].filter((x) => x.textContent.trim() === words && !x.disabled)[n]);
@@ -126,6 +132,15 @@ const scenarios = {
       await press('Delete');
       await sees('This comment was taken down.');
       await sees('1 comment');
+    }) &&
+    await step('what is half written stays while something else is done', async () => {
+      await fill('Your comment', 'Half written');
+      await press('Delete');
+      await sees('0 comments');
+      await has('Your comment', 'Half written');
+      await press('Post the comment');
+      await sees('1 comment');
+      await has('Your comment', '');
     });
   },
 
@@ -154,6 +169,15 @@ const scenarios = {
       await fill('The post', 'Start at the very beginning.');
       await press('Save');
       await sees('Start at the very beginning.');
+    }) &&
+    await step('a reply half written stays while a post is taken down', async () => {
+      await fill('Your reply', 'Half written');
+      await press('Delete', 1);
+      await sees('This post was taken down.');
+      await has('Your reply', 'Half written');
+      await press('Post the reply');
+      await until('the reply', () => document.querySelectorAll('.posts .text').length === 2);
+      await has('Your reply', '');
     });
   },
 
@@ -168,6 +192,32 @@ const scenarios = {
     await step('like', async () => {
       await press('Like (0)');
       await until('Liked (1)', () => [...document.querySelectorAll('button')].some((b) => b.textContent === 'Liked (1)'));
+    }) &&
+    await step('a post half written stays when one is liked', async () => {
+      await fill('What is on your mind?', 'Half written');
+      await press('Liked (1)');
+      await until('Like (0)', () => [...document.querySelectorAll('button')].some((b) => b.textContent === 'Like (0)'));
+      await has('What is on your mind?', 'Half written');
+    }) &&
+    await step('what one says about oneself is there to change, not to lose', async () => {
+      await go('#/account');
+      await fill('About you', 'I grow roses.');
+      await press('Save', 0);
+      await sleep(400);
+      await go('#/feed/0');
+      await field('What is on your mind?');
+      await go('#/account');
+      await has('About you', 'I grow roses.');
+      await press('Save', 0);
+      await fill('Present password', 'typed meanwhile');
+      await fill('Name to show', 'Ann Tester');
+      await press('Save the name');
+      await sleep(400);
+      await has('Present password', 'typed meanwhile');
+      await go('#/people/ann_t/0');
+      await sees('I grow roses.');
+      await go('#/feed/0');
+      await field('What is on your mind?');
     }) &&
     await step('the profile', async () => {
       await follow('Ann Tester', 1);
@@ -228,6 +278,14 @@ const scenarios = {
       await press('Post the comment');
       await sees('1 comment');
       await sees('Under the article.');
+    }) &&
+    await step('a comment half written stays while another is answered', async () => {
+      await fill('Your comment', 'Half written');
+      await press('Reply');
+      await fill('Your reply', 'An answer.');
+      await press('Reply');
+      await sees('An answer.');
+      await has('Your comment', 'Half written');
     }) &&
     await step('the front page has comments of its own', async () => {
       const home = await fetch('/api/comments?thread=home').then((r) => r.json());

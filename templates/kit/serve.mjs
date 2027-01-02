@@ -8,7 +8,7 @@
 // is changed through its site.json, its HTML and its style.css.
 
 import { fileURLToPath } from 'node:url';
-import { join, resolve } from 'node:path';
+import { join, resolve, relative } from 'node:path';
 import { lock_builtins } from './firmamentum/index.js';
 import { read_site, public_of } from './server/site.mjs';
 import { open_store } from './server/store.mjs';
@@ -37,9 +37,10 @@ export function site_server(folder, options = {}) {
   api.get('/api/site', Public_Site, () => shown);
   for (const f of site.Features) FEATURES[f].install({ api, store, accounts, site, now: options.now });
   const server = make_server({
-    site_folder: folder, kit_folder: fileURLToPath(new URL('.', import.meta.url)), origin, api, accounts, log: options.log,
+    site_folder: folder, kit_folder: fileURLToPath(new URL('.', import.meta.url)), origin, api, accounts,
+    behind_proxy: site.Server.Behind_Proxy, log: options.log,
   });
-  return { server, site, origin };
+  return { server, site, origin, accounts };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -56,6 +57,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     process.exit(1);
   }
   lock_builtins();
-  const { server, site, origin } = made;
+  const { server, site, origin, accounts } = made;
+  for (const name of site.Admins) {
+    if (!accounts.get(name)) console.log(`The admin ${name} has no account yet. To make it: node ${relative('.', fileURLToPath(new URL('make_admin.mjs', import.meta.url)))} ${folder} ${name}`);
+  }
+  if (origin.startsWith('https://') && !site.Server.Behind_Proxy) {
+    console.log('The Origin is https, so a web server must be in front of this one. Set Server.Behind_Proxy to true in site.json, or all visitors share one limit (see templates/README.md).');
+  }
   server.listen(site.Server.Port, site.Server.Host, () => console.log(`${site.Title}: ${origin}/  (Ctrl+C to stop)`));
 }

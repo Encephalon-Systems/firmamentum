@@ -15,10 +15,12 @@
 //   read before it is read again after it.
 // - An account has at most ten sessions; signing in once more ends the
 //   oldest. So no one can fill the site with sessions.
+// - Nobody can join under a name site.json lists in Admins: such an account
+//   is made on the server itself (make_admin.mjs).
 
 import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
 import { record, string_type, Time, clock, add, earlier, days } from '../firmamentum/index.js';
-import { Name, Display, Me, Nothing, Sign_Up, Sign_In, New_Password, New_Display, Confirm, Outcome } from '../shared/types.js';
+import { Name, Display, Me, Nothing, Sign_Up, Sign_In, New_Password, New_Display, Confirm, Outcome, Password } from '../shared/types.js';
 import { Refusal } from './http.mjs';
 import { shown_name } from './features/common.mjs';
 
@@ -116,13 +118,13 @@ export function accounts(store, site, options = {}) {
       else if (s.Name === name) mine.push(s);
     }
     mine.sort((a, b) => b.Expires.Milliseconds - a.Expires.Milliseconds);
-    sessions.remove(...[...over, ...mine.slice(SESSIONS_EACH - 1)].map((s) => s.Key));
+    sessions.remove_all([...over, ...mine.slice(SESSIONS_EACH - 1)].map((s) => s.Key));
     sessions.put(Session.make({ Key: key_of(token), Name: name, Expires: add(t, days(SESSION_DAYS)) }));
     return token;
   }
   /** End every session of NAME. @param {string} name */
   function end_all(name) {
-    sessions.remove(...sessions.all().filter((s) => s.Name === name).map((s) => s.Key));
+    sessions.remove_all(sessions.all().filter((s) => s.Name === name).map((s) => s.Key));
   }
 
   const done = Outcome.make({ Ok: true, Problem: '' });
@@ -135,6 +137,7 @@ export function accounts(store, site, options = {}) {
 
     api.post('/api/account/signup', Sign_Up, async (ctx, v) => {
       if (!site.Open_Sign_Up) return refused('This site is not taking new accounts.');
+      if (site.Admins.includes(v.Name)) return refused('That name is kept for whoever runs this site. Try another.');
       if (too_many(`ip:${ctx.ip}`, 30, false)) return refused('Too many tries. Wait a quarter of an hour.');
       if (people.get(v.Name)) {
         too_many(`ip:${ctx.ip}`, 30, true);
@@ -210,6 +213,27 @@ export function accounts(store, site, options = {}) {
     return timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(account.Hash, 'hex'));
   }
 
+  /**
+   * Make the account of the admin NAME (one site.json lists), or give the
+   * one there PASSWORD and sign it out everywhere. For whoever runs the
+   * server: no request reaches it. Gives whether the account is new.
+   * @param {string} name @param {string} password
+   */
+  async function make_admin(name, password) {
+    if (!site.Admins.includes(name)) throw new Error(`${name} is not in the Admins of site.json. Put it there first.`);
+    if (!Password.valid(password)) throw new Error('The password must be 10 to 200 characters.');
+    if (password.toLowerCase().includes(name)) throw new Error('The password must not contain the name.');
+    const salt = randomBytes(16).toString('hex');
+    const hash = await hash_of(password, salt);
+    const there = people.get(name);
+    const account = there
+      ? Account.with(there, { Salt: salt, Hash: hash })
+      : Account.make({ Name: name, Display: name, Salt: salt, Hash: hash, Joined: now() });
+    if (!people.put(account)) throw new Error('This site has as many accounts as it can hold.');
+    end_all(name);
+    return there === undefined;
+  }
+
   /** The signed-in account, or a refusal saying to sign in. @param {any} ctx */
   function need(ctx) {
     if (ctx.me === null) throw new Refusal('Sign in first.');
@@ -221,6 +245,7 @@ export function accounts(store, site, options = {}) {
     from_cookie,
     need,
     is_admin,
+    make_admin,
     /** @param {string} name */
     get: (name) => people.get(name),
     /** @param {any} account */

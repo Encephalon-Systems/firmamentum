@@ -37,7 +37,7 @@ export function install(o) {
   };
   /** @param {any} c */
   const shown = (c) => Comment.make({
-    Id: c.Id, Parent: c.Parent, Author: c.Author, Display: c.Deleted ? '' : display_of(o.accounts, c.Author),
+    Id: c.Id, Parent: c.Parent, Author: c.Deleted ? '' : c.Author, Display: c.Deleted ? '' : display_of(o.accounts, c.Author),
     Text: c.Deleted ? '' : c.Text, Posted: c.Posted, Edited: c.Edited, Deleted: c.Deleted,
   });
   /** The comments of THREAD, oldest first. @param {string} thread */
@@ -100,6 +100,6 @@ export function install(o) {
   });
 
   o.accounts.when_gone((name) => {
-    for (const c of all.all()) if (c.Author === name) all.put(Stored.with(c, { Author: '', Text: '', Deleted: true }));
+    all.put_all(all.all().filter((c) => c.Author === name).map((c) => Stored.with(c, { Author: '', Text: '', Deleted: true })));
   });
 }

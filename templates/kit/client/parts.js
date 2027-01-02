@@ -38,6 +38,27 @@ export const Header = component('Header', {
   },
 });
 
+/**
+ * Do something the visitor asked for from a part of the page: say Start,
+ * wait for DOING (an Outcome), do THEN (by default, bring the page up to
+ * date), and say DONE; or say Failed with what went wrong. Says nothing to
+ * a page the visitor has left.
+ * @param {Function} send @param {Promise<any>} doing @param {string} done @param {() => any} [then]
+ */
+export async function acting(send, doing, done, then = () => app.reload()) {
+  const page = app.shown;
+  send('Start');
+  const r = await doing;
+  if (!r.Ok) {
+    if (app.shown === page) send('Failed', r.Problem);
+    return;
+  }
+  const problem = await then();
+  if (app.shown !== page) return;
+  send(done);
+  if (typeof problem === 'string' && problem !== '') send('Failed', problem);
+}
+
 async function sign_out() {
   await app.act('/api/account/logout', Nothing, Nothing.make({}));
   await app.refresh_me();
@@ -60,8 +81,9 @@ export const Problem_Page = component('Problem_Page', {
  * A page that is a form: what it sends, where, and what then.
  * @param {string} name
  * @param {{ form: any, title: string, submit_label: string, intro?: (p: any) => any,
- *           act: (value: any, props: any) => Promise<any>, after: (value: any, props: any) => void,
- *           props?: any, below?: (p: any) => any, start?: (p: any) => any, heading?: string }} o
+ *           act: (value: any, props: any) => Promise<any>, after: (value: any, props: any) => any,
+ *           props?: any, below?: (p: any) => any, start?: (p: any) => any, heading?: string,
+ *           keeps?: boolean }} o   KEEPS: what was typed stays once it is sent, as settings do
  */
 export function form_page(name, o) {
   const State = record(`${name}_State`, { Draft: o.form.Draft, Problem: Problem_Text, Busy: Boolean });
@@ -69,11 +91,12 @@ export function form_page(name, o) {
     props: o.props ?? Nothing,
     state: State,
     init: (p) => State.make({ Draft: o.start ? o.start(p) : o.form.empty(), Problem: '', Busy: false }),
-    messages: { Edit: o.form.Edit, Invalid: null, Start: null, Failed: Problem_Text },
-    update(s, m, v) {
+    messages: { Edit: o.form.Edit, Invalid: null, Start: null, Done: null, Failed: Problem_Text },
+    update(s, m, v, p) {
       if (m === 'Edit') return State.with(s, { Draft: o.form.edit(s.Draft, v) });
       if (m === 'Invalid') return State.with(s, { Draft: o.form.tried(s.Draft), Problem: '' });
       if (m === 'Start') return State.with(s, { Busy: true, Problem: '' });
+      if (m === 'Done') return o.keeps ? State.with(s, { Busy: false }) : c.init(p);
       return State.with(s, { Busy: false, Problem: v });
     },
     view: (p, s, send) => h('section', { class: `page ${name.toLowerCase().replace(/_/g, '-')}` },
@@ -83,10 +106,7 @@ export function form_page(name, o) {
       o.form.view(s.Draft, {
         edit: (/** @type {any} */ e) => send('Edit', e),
         invalid: () => send('Invalid'),
-        submit: (/** @type {any} */ v) => {
-          send('Start');
-          o.act(v, p).then((r) => (r.Ok ? o.after(v, p) : send('Failed', r.Problem)));
-        },
+        submit: (/** @type {any} */ v) => acting(send, o.act(v, p), 'Done', () => o.after(v, p)),
       }, { submit_label: o.submit_label, busy: s.Busy }),
       o.below ? o.below(p) : null),
   });

@@ -23,7 +23,7 @@ import { h } from './ui.js';
 import {
   freeze, is_frozen, own, own_keys, object_create, has_own, is_array, get_prototype, set_own, push_own,
   string_slice, cut_short, string_char_code_at, matches, to_number, map_get, OBJECT_PROTOTYPE,
-  is_plain, set_has, set_add, map_set } from './primordials.js';
+  is_plain, set_has, set_add, map_set, copy_part, array_sort } from './primordials.js';
 
 const DECODE = decodeURIComponent;
 const ENCODE = encodeURIComponent;
@@ -108,7 +108,8 @@ function param_of(type, text) {
  *   Route                 the type of a route value: { Name, Params }
  *   Name                  the enumeration of the route names
  *   route(name, params?)  a route value, its parameters checked
- *   match(path)           the route an address's path names
+ *   match(path)           the route an address's path names: where two fit,
+ *                         the one whose path is plain text soonest
  *   href(route) or href(name, params?)   its address
  *   equal(a, b)
  * @param {string} name
@@ -179,6 +180,14 @@ export function routes(name, table) {
     map_set(by_name, r, entry);
     push_own(literals, r);
   }
+  // Addresses are tried with the plainest route first, whatever order they
+  // were given in: /posts/new is the route that says "new", not /posts/:Id.
+  const by_plainness = copy_part(list, 0, list.length);
+  array_sort(by_plainness, (/** @type {any} */ a, /** @type {any} */ b) => {
+    let d = a.parts.length - b.parts.length;   //  only paths as long as each other can fit one address
+    for (let k = 0; d === 0 && k < a.parts.length; k++) d = (a.parts[k].param === null ? 0 : 1) - (b.parts[k].param === null ? 0 : 1);
+    return d;
+  });
   push_own(literals, 'Not_Found');
   const Not_Found_Params = record(`${name}_Not_Found_Params`, { Path: string_type(`${name}_Path`, { max: 2048 }) });
   map_set(by_name, 'Not_Found', freeze({ name: 'Not_Found', parts: freeze([]), params: Not_Found_Params }));
@@ -200,6 +209,56 @@ export function routes(name, table) {
     for (let k = 0; k < entry.parts.length; k++) {
       const p = entry.parts[k].param;
       if (p !== null && !fits_a_segment(params[p])) return `${entry.name}.${p}: ${shown(params[p])} cannot be part of an address`;
+    }
+    if (entry.parts.length === 0) return null;
+    // Its address must lead back to it: an Id of "new" is no address of
+    // /posts/:Id where /posts/new is a route of its own.
+    const address = address_of(entry, params);
+    const found = find(segments(address));
+    if (found !== null && found.entry !== entry) return `${entry.name}: ${shown(address)} is the address of ${found.entry.name}`;
+    return null;
+  }
+
+  /** The address of a route. @param {any} entry @param {any} params */
+  function address_of(entry, params) {
+    let out = '';
+    for (let k = 0; k < entry.parts.length; k++) {
+      const part = entry.parts[k];
+      out += `/${part.param === null ? part.text : ENCODE('' + params[part.param])}`;
+    }
+    return out;
+  }
+
+  /**
+   * The route whose address has the segments SEGS, and its parameters, or
+   * null. @param {string[]} segs @returns {{ entry: any, params: any } | null}
+   */
+  function find(segs) {
+    /** @type {string[]} */
+    const decoded = [];
+    for (let i = 0; i < segs.length; i++) {
+      try {
+        push_own(decoded, DECODE(segs[i]));
+      } catch (e) {
+        return null;   //  a broken %-escape
+      }
+    }
+    for (let i = 0; i < by_plainness.length; i++) {
+      const entry = by_plainness[i];
+      if (entry.parts.length !== decoded.length) continue;
+      const params = object_create(null);
+      let ok = true;
+      for (let k = 0; k < entry.parts.length && ok; k++) {
+        const part = entry.parts[k];
+        if (part.param === null) {
+          ok = segs[k] === part.text;
+        } else {
+          const v = param_of(entry.params.field_type(part.param), decoded[k]);
+          if (v === undefined) ok = false;
+          else set_own(params, part.param, v);
+        }
+      }
+      if (ok) return { entry, params };
     }
     return null;
   }
@@ -241,34 +300,8 @@ export function routes(name, table) {
     const p = path_part(path);
     const not_found = () => route('Not_Found', { Path: cut_short(p, 2048) });
     if (p[0] !== '/') return not_found();
-    const segs = segments(p);
-    /** @type {string[]} */
-    const decoded = [];
-    for (let i = 0; i < segs.length; i++) {
-      try {
-        push_own(decoded, DECODE(segs[i]));
-      } catch (e) {
-        return not_found();   //  a broken %-escape
-      }
-    }
-    for (let i = 0; i < list.length; i++) {
-      const entry = list[i];
-      if (entry.parts.length !== decoded.length) continue;
-      const params = object_create(null);
-      let ok = true;
-      for (let k = 0; k < entry.parts.length && ok; k++) {
-        const part = entry.parts[k];
-        if (part.param === null) {
-          ok = segs[k] === part.text;
-        } else {
-          const v = param_of(entry.params.field_type(part.param), decoded[k]);
-          if (v === undefined) ok = false;
-          else set_own(params, part.param, v);
-        }
-      }
-      if (ok) return route(entry.name, params);
-    }
-    return not_found();
+    const found = find(segments(p));
+    return found === null ? not_found() : route(found.entry.name, found.params);
   }
 
   /** @param {any} r @param {Record<string, any>} [params] */
@@ -278,13 +311,7 @@ export function routes(name, table) {
     // never //elsewhere.example, which a browser reads as another site.
     if (value.Name === 'Not_Found') return on_this_site(value.Params.Path) ? value.Params.Path : '/';
     const entry = map_get(by_name, value.Name);
-    if (entry.parts.length === 0) return '/';
-    let out = '';
-    for (let k = 0; k < entry.parts.length; k++) {
-      const part = entry.parts[k];
-      out += `/${part.param === null ? part.text : ENCODE('' + value.Params[part.param])}`;
-    }
-    return out;
+    return entry.parts.length === 0 ? '/' : address_of(entry, value.Params);
   }
 
   return freeze({ name, kind: 'routes', Route, Name, route, match, href, equal: Route.equal });

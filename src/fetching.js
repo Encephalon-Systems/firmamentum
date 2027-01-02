@@ -56,6 +56,7 @@ export const Fetch_Error = record('Fetch_Error', {
 
 const METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 const OPTIONS = new Set(['allow', 'timeout_ms', 'max_bytes', 'fetch', 'timers', 'credentials', 'base']);
+const TIMEOUT_MOST = 2 ** 31 - 1;
 const CREDENTIALS = new Set(['omit', 'same-origin', 'include']);
 
 
@@ -72,7 +73,9 @@ function failure(kind, status, detail) {
  *   allow        the addresses it may fetch: each a whole http or https
  *                address (an origin, or one ending in /, under which every
  *                address is allowed). Needed; nothing else is fetched.
- *   timeout_ms   how long a whole reply may take (by default 10,000)
+ *   timeout_ms   how long a whole reply may take (by default 10,000; at most
+ *                2,147,483,647, about 24 days: a browser's timer given
+ *                more goes off at once)
  *   max_bytes    how long a reply may be (by default 1,000,000)
  *   credentials  'omit' (the default), 'same-origin' or 'include'
  *   base         what a relative address is read against (by default the
@@ -107,7 +110,7 @@ export function fetcher(options) {
   }
   const timeout_ms = own(options, 'timeout_ms') ?? 10_000;
   const max_bytes = own(options, 'max_bytes') ?? 1_000_000;
-  if (!Positive.valid(timeout_ms)) throw new Program_Error('fetcher: timeout_ms must be a whole number of milliseconds');
+  if (!Positive.valid(timeout_ms) || timeout_ms > TIMEOUT_MOST) throw new Program_Error(`fetcher: timeout_ms must be a whole number of milliseconds, at most ${TIMEOUT_MOST}`);
   if (!Positive.valid(max_bytes)) throw new Program_Error('fetcher: max_bytes must be a whole number of bytes');
   const credentials = own(options, 'credentials') ?? 'omit';
   if (!set_has(CREDENTIALS, credentials)) throw new Program_Error(`fetcher: no credentials ${shown(credentials)}`);
@@ -187,17 +190,24 @@ export function fetcher(options) {
       }
       const status = typeof response?.status === 'number' ? response.status : 0;
       if (!(status >= 200 && status <= 299)) {
+        unread(response);
         return failure('Status', status >= 0 && status <= 999 ? status : 0, `the server answered ${status}`);
       }
       const kind = response.headers?.get?.('content-type') ?? '';
       if (type === null) {
         // The content does not matter: it is not read, whatever it is.
-        response.body?.cancel?.()?.catch?.(() => {});
+        unread(response);
         return freeze({ ok: true, value: null });
       }
-      if (!is_json(kind)) return failure('Not_Json', status, `the reply is ${shown(kind)}, not JSON`);
+      if (!is_json(kind)) {
+        unread(response);
+        return failure('Not_Json', status, `the reply is ${shown(kind)}, not JSON`);
+      }
       const declared = Number(response.headers?.get?.('content-length') ?? NaN);
-      if (declared > max_bytes) return failure('Too_Large', status, `the reply is ${declared} bytes, more than ${max_bytes}`);
+      if (declared > max_bytes) {
+        unread(response);
+        return failure('Too_Large', status, `the reply is ${declared} bytes, more than ${max_bytes}`);
+      }
       const bytes = await read_body(response, max_bytes, () => timed_out);
       if (bytes === TOO_LARGE) return failure('Too_Large', status, `the reply is more than ${max_bytes} bytes`);
       if (bytes === TIMED_OUT) return failure('Timed_Out', status, `no whole reply within ${timeout_ms} ms`);
@@ -254,6 +264,11 @@ export function fetcher(options) {
     /** Whether URL is an address this fetcher may fetch. @param {string} url */
     allows: (url) => allowed(url) !== null,
   });
+}
+
+/** Let go of a reply whose content is not wanted, so that no more of it comes. @param {any} response */
+function unread(response) {
+  response.body?.cancel?.()?.catch?.(() => {});
 }
 
 /** Whether a path has %2e, %2f or %5c (any case) in it. @param {string} p */

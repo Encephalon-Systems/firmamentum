@@ -83,7 +83,7 @@ export function install(o) {
     if (!p) return refused('That post is gone.');
     if (p.Author !== me.Name && !o.accounts.is_admin(me)) return refused('That is not yours to delete.');
     posts.remove(p.Id);
-    for (const l of likes.all()) if (l.Post === p.Id) likes.remove(l.Key);
+    likes.remove_all(likes.all().filter((l) => l.Post === p.Id).map((l) => l.Key));
     return done;
   });
 
@@ -116,13 +116,9 @@ export function install(o) {
   });
 
   o.accounts.when_gone((name) => {
-    for (const p of posts.all()) {
-      if (p.Author === name) {
-        posts.remove(p.Id);
-        for (const l of likes.all()) if (l.Post === p.Id) likes.remove(l.Key);
-      }
-    }
-    for (const l of likes.all()) if (l.Name === name) likes.remove(l.Key);
-    for (const f of follows.all()) if (f.From === name || f.To === name) follows.remove(f.Key);
+    const theirs = new Set(posts.all().filter((p) => p.Author === name).map((p) => p.Id));
+    posts.remove_all([...theirs]);
+    likes.remove_all(likes.all().filter((l) => l.Name === name || theirs.has(l.Post)).map((l) => l.Key));
+    follows.remove_all(follows.all().filter((f) => f.From === name || f.To === name).map((f) => f.Key));
   });
 }

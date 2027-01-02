@@ -19,6 +19,7 @@ const Server = record('Server_Settings', {
   Origin: { type: string_type('Origin', { max: 200, pattern: /(https?:\/\/[a-z0-9.-]+(:[0-9]{1,5})?)?/ }), default: '' },
   Host: { type: string_type('Host', { min: 1, max: 100 }), default: '127.0.0.1' },
   Port: { type: Positive.subtype('Port', 1, 65535), default: 8000 },
+  Behind_Proxy: { type: Boolean, default: false },
 });
 
 export const Site_Settings = record('Site_Settings', {

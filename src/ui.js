@@ -22,11 +22,11 @@
 //   Program_Error; one sent while the page is being changed waits its turn.
 
 import { Constraint_Error, Program_Error, shown } from './errors.js';
-import { is_type } from './brand.js';
+import { is_type, is_or_narrows } from './brand.js';
 import { Time, Interval, clock } from './time.js';
 import {
   freeze, is_frozen, get_prototype, own_keys, object_create, has_own, is_array, is_finite, OBJECT_PROTOTYPE,
-  string_slice, string_char_code_at, string_is_well_formed, set_has, weak_set_has, weak_set_add,
+  string_slice, string_char_code_at, string_is_well_formed, set_has, weak_set_has, weak_set_add, weak_map_get, weak_map_set,
   matches, own, ascii_lower, push_own, map_has, map_get, set_add, map_set } from './primordials.js';
 
 // --------------------------------------------------------------- the tables
@@ -80,12 +80,13 @@ const BUTTON_TYPES = new Set(['button', 'submit', 'reset']);
  * Whether Url is an address a page may link to: http, https, mailto, or
  * relative; with Picture, also a data: PNG, GIF, JPEG or WebP. Read as a
  * browser reads it: tabs and line breaks anywhere, and control characters
- * and spaces at either end, are ignored.
+ * and spaces at either end, are ignored. Text that is not well-formed
+ * Unicode is no address: the page would refuse to write it.
  * @param {string} url
  * @param {boolean} [picture]
  */
 export function safe_url(url, picture = false) {
-  if (typeof url !== 'string') return false;
+  if (typeof url !== 'string' || !string_is_well_formed(url)) return false;
   // As a browser reads it: tabs and line breaks anywhere are dropped, then
   // control characters and spaces in front. (Loops over a string run while
   // there is a character, s[i] !== undefined: a string's index past its end.)
@@ -226,6 +227,10 @@ export function h(tag, attributes = null, ...children) {
   }
   if (tag === 'button' && attrs.type === undefined) attrs.type = 'button';   // never a submit by surprise
   if (tag === 'button' && !set_has(BUTTON_TYPES, '' + attrs.type)) throw new Constraint_Error(`<button>: no type ${shown(attrs.type)}`);
+  // A browser lets no page fill in a file field: it would fail as the page changed.
+  if (tag === 'input' && typeof attrs.type === 'string' && ascii_lower(attrs.type) === 'file' && typeof attrs.value === 'string' && attrs.value !== '') {
+    throw new Constraint_Error('<input type=file>: only the visitor can choose its file, so it takes no value');
+  }
   const kids = flatten(children, `<${tag}>`, []);
   if (set_has(EMPTY, tag) && kids.length > 0) throw new Program_Error(`<${tag}> holds no children`);
   if (tag === 'textarea' && kids.length > 0) throw new Program_Error('<textarea>: give its text as value');
@@ -422,7 +427,7 @@ export function component(name, spec) {
     const m = timed[i];
     const ms = given_every[m];
     if (typeof m !== 'string' || !has_own(messages, m)) throw new Program_Error(`${name}: every names ${String(m)}, which is not a message`);
-    if (messages[m] !== null && messages[m] !== Time) throw new Program_Error(`${name}.${m}: a timed message carries the Time or nothing`);
+    if (messages[m] !== null && !is_or_narrows(messages[m], Time)) throw new Program_Error(`${name}.${m}: a timed message carries the Time or nothing`);
     if (!Interval.valid(ms)) throw new Program_Error(`${name}.${m}: every ${shown(ms)} ms: an interval is a whole number from 16 ms`);
     every[m] = ms;
   }
@@ -659,16 +664,19 @@ function commit(p, rt) {
     kind: ELEMENT, tag: v.tag, key: v.key, node: doc.createElement(v.tag), attrs: Object.create(null),
     events: Object.create(null), children: [], handlers: new Map(), listeners: new Map(),
   };
+  const old_attrs = inst.attrs;
   set_attributes(inst, v.attrs);
   set_events(inst, v.events, rt);
   const olds = /** @type {Instance[]} */ (inst.children);
+  // The elements they are on the page as now: a component kept may still
+  // show itself as another element, and the one it was must go.
+  const shown_as = olds.map((o) => o.node);
   const kids = /** @type {Plan[]} */ (p.children).map((c) => commit(c, rt));
   const kept = new Set(kids);
-  for (const o of olds) {
-    if (!set_has(kept, o)) {
-      if (o.node.parentNode === inst.node) inst.node.removeChild(o.node);
-      retire(o);
-    }
+  for (let i = 0; i < olds.length; i++) {
+    const gone = !set_has(kept, olds[i]);
+    if ((gone || olds[i].node !== shown_as[i]) && shown_as[i].parentNode === inst.node) inst.node.removeChild(shown_as[i]);
+    if (gone) retire(olds[i]);
   }
   // In order, from the last: each before the one after it.
   let next = null;
@@ -678,7 +686,7 @@ function commit(p, rt) {
     next = n;
   }
   inst.children = kids;
-  if (PROPERTIES_OF(v.tag)) set_properties(inst, v.attrs);
+  if (PROPERTIES_OF(v.tag)) set_properties(inst, v.attrs, old_attrs);
   return inst;
 }
 
@@ -709,13 +717,25 @@ function set_attributes(inst, attrs) {
 }
 
 /**
- * The live value of a field is the state's, whatever was typed since.
+ * The live value of a field is the state's, whatever was typed since. One
+ * the view no longer gives is as one it gave as false or '' (an option's
+ * value, which is then its text, and a select's, which its options say,
+ * are left to the browser).
  * @param {Instance} inst
  * @param {Record<string, string | boolean>} attrs
+ * @param {Record<string, string | boolean>} old
  */
-function set_properties(inst, attrs) {
+function set_properties(inst, attrs, old) {
   for (const name of PROPERTIES) {
-    if (!(name in attrs)) continue;
+    if (!(name in attrs)) {
+      if (!(name in old)) continue;
+      if (name !== 'value') inst.node[name] = false;
+      else if (inst.tag === 'input' || inst.tag === 'textarea') {
+        inst.node.value = '';
+        inst.node.removeAttribute('value');   //  a checkbox's value is its attribute, just made ''
+      }
+      continue;
+    }
     const want = name === 'value' ? String(attrs[name] === true ? '' : attrs[name]) : attrs[name] === true || attrs[name] === '';
     if (inst.node[name] !== want) inst.node[name] = want;
   }
@@ -765,7 +785,7 @@ function start_timers(inst, rt) {
   for (const [m, ms] of Object.entries(c.every)) {
     const tick = () => {
       if (!inst.alive) return;
-      rt.guard(() => inst.send(m, c.messages[m] === Time ? clock(rt.timers.now) : undefined));
+      rt.guard(() => inst.send(m, c.messages[m] !== null ? clock(rt.timers.now) : undefined));
     };
     inst.timers.push(rt.timers.set_interval(tick, ms));
   }
@@ -915,8 +935,14 @@ class Runtime {
   }
 }
 
+/** What is shown in each element now: how to take it away. @type {WeakMap<object, () => void>} */
+const SHOWN_IN = new WeakMap();
+
+const MOUNT_OPTIONS = new Set(['document', 'on_error', 'timers']);
+
 /**
- * Show Component, given Props, as the only content of Host. Options:
+ * Show Component, given Props, as the only content of Host (what was
+ * mounted there before is unmounted). Options:
  *   document  the document to make nodes in (by default Host's own)
  *   on_error  what to do with an error from a message or a handler; by
  *             default it is reported with reportError, or thrown.
@@ -932,8 +958,6 @@ class Runtime {
  * @param {{ document?: any, on_error?: (e: unknown) => void,
  *           timers?: { set_interval: Function, clear_interval: Function, now: () => number } }} [options]
  */
-const MOUNT_OPTIONS = new Set(['document', 'on_error', 'timers']);
-
 export function mount(c, props, host, options = {}) {
   if (!weak_set_has(COMPONENTS, c)) throw new Program_Error('mount takes a component');
   if (!host || typeof host.appendChild !== 'function') throw new Program_Error('mount needs an element to show it in');
@@ -972,9 +996,12 @@ export function mount(c, props, host, options = {}) {
   const plan = resolve(null, v, rt, 0);
   rt.root = commit(plan, rt);
   rt.host = host;
+  // What was mounted here before is unmounted, not only wiped: its timers
+  // must not run on with nothing to show.
+  weak_map_get(SHOWN_IN, host)?.();
   while (host.firstChild) host.removeChild(host.firstChild);
   host.appendChild(rt.root.node);
-  return Object.freeze({
+  const handle = Object.freeze({
     /** A message for the top component, from outside the page. @param {string} name @param {any} [payload] */
     send(name, payload) {
       rt.root.send(name, payload);   //  refused once unmounted: the component is no longer on the page
@@ -1017,4 +1044,6 @@ export function mount(c, props, host, options = {}) {
     /** The top component's state, for tests and debugging. */
     state: () => rt.root.state,
   });
+  weak_map_set(SHOWN_IN, host, handle.unmount);
+  return handle;
 }

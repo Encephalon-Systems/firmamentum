@@ -1,9 +1,9 @@
 // @ts-check
 // Signing in, joining, and one's own account.
 
-import { component, h, form, text_field, string_type } from '../firmamentum/index.js';
+import { component, h, record, form, text_field, string_type } from '../firmamentum/index.js';
 import {
-  Name, Chosen_Display, Password, Sign_Up, Sign_In, New_Password, New_Display, Confirm, New_About, Nothing,
+  Name, Chosen_Display, Password, Sign_Up, Sign_In, New_Password, New_Display, Confirm, New_About, Nothing, Profile,
 } from '../shared/types.js';
 import { app } from './shell.js';
 import { form_page } from './parts.js';
@@ -56,16 +56,23 @@ const Display_Page = form_page('Display_Part', {
   submit_label: 'Save the name',
   start: () => Display_Form.edit(Display_Form.empty(), Display_Form.Edit.make({ Field: 'Display', Text: app.me.Display })),
   act: (v) => app.act('/api/account/display', New_Display, New_Display.make({ ...v })),
-  after: () => app.refresh_me(),
+  after: () => app.refresh_me(true),
+  keeps: true,
 });
 
+const About_Form = form('About_Form', { About: text_field(New_About.field_type('About'), { label: 'About you', multiline: true, optional: true, hint: 'At most 300 characters. Shown on your profile.' }) });
+const Account_Props = record('Account_Props', { About: New_About.field_type('About') });
 const About_Page = form_page('About_Part', {
-  form: form('About_Form', { About: text_field(New_About.field_type('About'), { label: 'About you', multiline: true, optional: true, hint: 'At most 300 characters. Shown on your profile.' }) }),
+  props: Account_Props,
+  form: About_Form,
+  // What it says now: an empty box, saved, would take it away.
+  start: (/** @type {any} */ p) => (p.About === '' ? About_Form.empty() : About_Form.edit(About_Form.empty(), About_Form.Edit.make({ Field: 'About', Text: p.About }))),
   title: 'About you',
   heading: 'h2',
   submit_label: 'Save',
   act: (v) => app.act('/api/social/about', New_About, New_About.make({ About: v.About ?? '' })),
   after: () => app.reload(),
+  keeps: true,
 });
 
 const Password_Page = form_page('Password_Part', {
@@ -95,16 +102,16 @@ const Delete_Page = form_page('Delete_Part', {
 });
 
 const Account_Page = component('Account_Page', {
-  props: Nothing,
+  props: Account_Props,
   state: Nothing,
   init: () => Nothing.make({}),
   messages: {},
   update: (s) => s,
-  view: () => h('section', { class: 'page account-page' },
+  view: (p) => h('section', { class: 'page account-page' },
     h('h1', null, 'Your account'),
     h('p', null, `Signed in as ${app.me.Name}.`),
     h(Display_Page, {}),
-    app.site.Features.includes('Social') ? h(About_Page, {}) : null,
+    app.site.Features.includes('Social') ? h(About_Page, p) : null,
     h(Password_Page, {}),
     h(Delete_Page, {})),
 });
@@ -115,7 +122,9 @@ export const account_pages = {
   async load(route) {
     if (route.Name === 'Account') {
       if (!app.me.Signed_In) return { ok: false, problem: 'Sign in first.' };
-      return { ok: true, component: Account_Page, props: {} };
+      if (!app.site.Features.includes('Social')) return { ok: true, component: Account_Page, props: { About: '' } };
+      const mine = await app.get(`/api/social/profile?name=${app.me.Name}`, Profile);
+      return mine.ok ? { ok: true, component: Account_Page, props: { About: mine.value.About } } : mine;
     }
     if (route.Name === 'Sign_Up' && !app.site.Open_Sign_Up) return { ok: false, problem: 'This site is not taking new accounts.' };
     return { ok: true, component: route.Name === 'Sign_In' ? Signed_In_Page : Join_Page, props: {} };

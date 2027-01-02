@@ -5,8 +5,8 @@
 //
 // Enough for a small site (thousands of accounts, tens of thousands of
 // posts). A bigger one replaces this module with a database: the features
-// use only collection(), and a collection's get, all, put, remove and
-// next_id.
+// use only collection(), and a collection's get, all, put, put_all, remove,
+// remove_all and next_id.
 
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, fsyncSync, openSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
@@ -57,6 +57,30 @@ export function open_store(folder) {
       }
       renameSync(temp, file);
     };
+    /**
+     * Keep each of VALUES, as put does, in one write: all of them, or (when
+     * there is no room) none. @param {any[]} values
+     */
+    const put_all = (values) => {
+      const added = new Set();
+      for (const v of values) {
+        type.check(v);
+        if (!items.has(v[key])) added.add(v[key]);
+      }
+      if (added.size > 0 && items.size + added.size > options.max) return false;
+      for (const v of values) {
+        items.set(v[key], v);
+        if (typeof v[key] === 'number' && v[key] > last_id) last_id = v[key];
+      }
+      if (values.length > 0) save();
+      return true;
+    };
+    /** Remove the values with these KEYS, in one write. @param {any[]} keys */
+    const remove_all = (keys) => {
+      let changed = false;
+      for (const k of keys) if (items.delete(k)) changed = true;
+      if (changed) save();
+    };
     const c = Object.freeze({
       /** @param {any} k */
       get: (k) => items.get(k),
@@ -67,20 +91,11 @@ export function open_store(folder) {
       /** A fresh number for a new value's Id. */
       next_id: () => last_id + 1,
       /** Keep V (checked against the type), replacing any with its key. @param {any} v */
-      put(v) {
-        type.check(v);
-        if (!items.has(v[key]) && items.size >= options.max) return false;
-        items.set(v[key], v);
-        if (typeof v[key] === 'number' && v[key] > last_id) last_id = v[key];
-        save();
-        return true;
-      },
-      /** Remove each of KEYS, in one write. @param {...any} keys */
-      remove(...keys) {
-        let changed = false;
-        for (const k of keys) if (items.delete(k)) changed = true;
-        if (changed) save();
-      },
+      put: (v) => put_all([v]),
+      put_all,
+      /** Remove the value with key K. @param {any} k */
+      remove: (k) => remove_all([k]),
+      remove_all,
     });
     open.set(name, c);
     return c;

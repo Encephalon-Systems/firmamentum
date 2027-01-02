@@ -51,6 +51,7 @@ export const map_get = uncurry(Map.prototype.get);
 export const map_has = uncurry(Map.prototype.has);
 export const map_set = uncurry(Map.prototype.set);
 export const set_add = uncurry(Set.prototype.add);
+export const array_sort = uncurry(Array.prototype.sort);
 export const array_join = uncurry(Array.prototype.join);
 export const math_floor = Math.floor;
 export const math_ceil = Math.ceil;

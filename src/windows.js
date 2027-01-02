@@ -45,7 +45,8 @@ export function visible_rows(at) {
   if (!whole(scroll, 0)) throw new Program_Error(`visible_rows: scroll ${shown(scroll)} must be a whole number from 0`);
   if (!whole(extra, 0)) throw new Program_Error(`visible_rows: extra ${shown(extra)} must be a whole number from 0`);
   if (count * row_height > 10_000_000) throw new Program_Error(`visible_rows: ${count} rows of ${row_height} px are more than 10,000,000 px`);
-  const top_row = math_floor(scroll / row_height);
+  const furthest = math_max(0, count * row_height - height);   //  how far the box can scroll
+  const top_row = math_floor(math_min(scroll, furthest) / row_height);
   const shown_rows = math_ceil(height / row_height) + 1;
   const first = math_max(0, math_min(count, top_row - extra));
   const last = math_max(first, math_min(count, top_row + shown_rows + extra));

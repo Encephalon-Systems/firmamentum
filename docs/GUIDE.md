@@ -123,9 +123,11 @@ start_header(document.getElementById('header'), 'Home');
 start_board(document.getElementById('board'));
 ```
 
-After it, an assignment that would shadow a built-in's method on an object
-of your own (`thing.toString = …`, `error.name = …`) still works. Replacing a
-built-in itself throws a `TypeError`.
+After it, giving an object of your own a `toString`, a `name` or a
+`constructor` (`thing.toString = …`, `error.name = …`) still works. Assigning
+over another built-in method on an array, map or function of your own
+(`list.at = …`) throws: use `Object.defineProperty`. Replacing a built-in
+itself throws a `TypeError`.
 
 Every module imports Firmamentum from the copy beside the pages,
 `./firmamentum/index.js`. Keep every page at that level, or use one absolute

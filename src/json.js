@@ -2,7 +2,7 @@
 // Data from outside (a server's JSON) made into checked values.
 
 import { Constraint_Error, Program_Error, shown } from './errors.js';
-import { is_type } from './brand.js';
+import { is_type, is_or_narrows } from './brand.js';
 import { Time, time_of_iso } from './time.js';
 import { is_array, get_prototype, own_keys, object_create, set_own, push_own, json_stringify, OBJECT_PROTOTYPE } from './primordials.js';
 
@@ -50,12 +50,8 @@ export function from_json(type, data, where = type?.name ?? 'value') {
       throw e;
     }
   };
-  if (type === Time && typeof data === 'string') {
-    try {
-      return time_of_iso(data);
-    } catch (e) {
-      throw new Constraint_Error(`${where}: ${/** @type {Error} */ (e).message}`);
-    }
+  if (typeof data === 'string' && is_or_narrows(type, Time)) {
+    return at(where, () => type.check(time_of_iso(data)));
   }
   switch (type.kind) {
     case 'record': {
@@ -79,6 +75,7 @@ export function from_json(type, data, where = type?.name ?? 'value') {
     }
     case 'array': {
       if (!is_array(data)) throw new Constraint_Error(`${where}: ${shown(data)} is not a list`);
+      if (data.length !== type.length) throw new Constraint_Error(`${where}: ${data.length} elements given, ${type.length} needed`);
       return at(where, () => type.make(each(data, (e, i) => from_json(type.element, e, `${where}[${i}]`))));
     }
     case 'optional':

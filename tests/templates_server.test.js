@@ -2,16 +2,20 @@
 // refuses before any feature sees a request, and each feature's rules.
 import { test, before, after } from 'node:test';
 import { strict as A } from 'node:assert';
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { site_server } from '../templates/kit/serve.mjs';
+import { open_store } from '../templates/kit/server/store.mjs';
+import { record, Positive } from '../src/index.js';
 
 const ORIGIN = 'http://site.test';
 let folder;
 let server;
 let base;
+let accounts;
 
 before(async () => {
   folder = mkdtempSync(join(tmpdir(), 'firmamentum-site-'));
@@ -23,7 +27,7 @@ before(async () => {
   writeFileSync(join(folder, 'style.css'), 'body{}');
   mkdirSync(join(folder, '.hidden'));
   writeFileSync(join(folder, '.hidden', 'x.css'), 'secret');
-  ({ server } = site_server(folder, { origin: ORIGIN, log: () => {} }));
+  ({ server, accounts } = site_server(folder, { origin: ORIGIN, log: () => {} }));
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${server.address().port}`;
 });
@@ -175,7 +179,9 @@ test('files: the site\'s own and the page code, nothing else', async () => {
 test('comments: threads, replies four deep, edits, deletes, limits', async () => {
   const eve = await member('eve', 'Eve');
   const fay = await member('fay', 'Fay');
-  const boss = await member('boss', 'The boss');
+  await accounts.make_admin('boss', PASSWORD);
+  const boss = visitor();
+  await boss.post('/api/account/login', { Name: 'boss', Password: PASSWORD });
   const anon = visitor();
   A.equal((await anon.post('/api/comments/new', { Thread: 't1', Parent: 0, Text: 'hi' })).body.Problem, 'Sign in first.');
   A.equal((await eve.post('/api/comments/new', { Thread: 't1', Parent: 0, Text: 'one' })).body.Ok, true);
@@ -476,3 +482,135 @@ test('settings that are wrong stop the server, saying where', () => {
     rmSync(bad, { recursive: true, force: true });
   }
 });
+
+test('an admin\'s name is not for whoever asks first', async () => {
+  const site = await other_site({ Admins: ['owner', 'second'] });
+  try {
+    const v = site.visitor();
+    const taken = await v.post('/api/account/signup', { Name: 'owner', Display: 'Me', Password: PASSWORD });
+    A.equal(taken.Problem, 'That name is kept for whoever runs this site. Try another.');
+    await A.rejects(site.accounts.make_admin('stranger', PASSWORD), /stranger is not in the Admins/);
+    await A.rejects(site.accounts.make_admin('owner', 'short'), /10 to 200/);
+    await A.rejects(site.accounts.make_admin('owner', 'my owner password'), /must not contain the name/);
+    A.equal(await site.accounts.make_admin('owner', PASSWORD), true);
+    A.equal((await v.post('/api/account/login', { Name: 'owner', Password: PASSWORD })).Ok, true);
+    A.equal((await v.get('/api/account/me')).Admin, true);
+    A.equal(await site.accounts.make_admin('owner', 'another long password'), false, 'there already');
+    A.equal((await v.get('/api/account/me')).Signed_In, false, 'signed out everywhere');
+    A.equal((await v.post('/api/account/login', { Name: 'owner', Password: 'another long password' })).Ok, true);
+    A.equal((await v.post('/api/account/delete', { Password: 'another long password' })).Ok, true);
+    A.equal((await v.post('/api/account/signup', { Name: 'owner', Display: 'Me', Password: PASSWORD })).Ok, false, 'nor once it is deleted');
+  } finally {
+    site.stop();
+  }
+});
+
+test('make_admin.mjs makes the account, and will not while the site runs', async () => {
+  const site = await other_site({ Admins: ['owner'] });
+  const port = site.port;
+  const run = (name) => new Promise((done) => {
+    const p = spawn(process.execPath, ['templates/kit/make_admin.mjs', site.folder, ...name]);
+    let said = '';
+    p.stdout.on('data', (d) => { said += d; });
+    p.stderr.on('data', (d) => { said += d; });
+    p.on('close', (code) => done([code, said]));
+    p.stdin.on('error', () => {});
+    p.stdin.end(`${PASSWORD}\n`);
+  });
+  try {
+    writeFileSync(join(site.folder, 'site.json'), JSON.stringify({ ...site.settings, Server: { Port: port } }));
+    const [busy, why] = await run(['owner']);
+    A.equal(busy, 1);
+    A.match(why, /Stop the site first/);
+    site.stop_server();
+    const [ok, said] = await run(['owner']);
+    A.equal(ok, 0, said);
+    A.match(said, /owner now has an account/);
+    A.ok(!said.includes(PASSWORD));
+    A.match(readFileSync(join(site.folder, 'data', 'accounts.json'), 'utf8'), /"owner"/);
+    A.equal((await run([]))[0], 2);
+  } finally {
+    site.stop();
+  }
+});
+
+test('behind a web server each visitor has their own limit; without one the header is nobody\'s', async () => {
+  const flood = async (site, from) => {
+    const last = [];
+    for (let i = 0; i < 13; i++) last.push(...await Promise.all(Array.from({ length: 50 }, () => fetch(`${site.base}/api/account/me`, { headers: from(i) }).then(async (r) => { await r.arrayBuffer(); return r.status; }))));
+    return last.filter((s) => s === 429).length;
+  };
+  const proxied = await other_site({ Server: { Behind_Proxy: true } });
+  const plain = await other_site({});
+  try {
+    A.ok(await flood(proxied, () => ({ 'X-Forwarded-For': '203.0.113.1' })) > 0);
+    const status = async (site, header) => (await fetch(`${site.base}/api/account/me`, { headers: { 'X-Forwarded-For': header } })).status;
+    A.equal(await status(proxied, '203.0.113.2'), 200, 'another visitor is not held up');
+    A.equal(await status(proxied, '203.0.113.9, 203.0.113.1'), 429, 'the last is the web server\'s word; the rest is the visitor\'s own');
+    A.equal(await status(proxied, 'nonsense'), 200);
+    A.ok(await flood(plain, (i) => ({ 'X-Forwarded-For': `203.0.113.${i}` })) > 0, 'no way round the limit');
+  } finally {
+    proxied.stop();
+    plain.stop();
+  }
+});
+
+test('what was taken down names nobody; taking much down is one write', async () => {
+  const site = await other_site({});
+  try {
+    const v = site.visitor();
+    await v.post('/api/account/signup', { Name: 'ann', Display: 'Ann', Password: PASSWORD });
+    await v.post('/api/comments/new', { Thread: 't', Parent: 0, Text: 'x' });
+    await v.post('/api/comments/delete', { Id: 1 });
+    A.equal((await v.get('/api/comments?thread=t'))[0].Author, '');
+    await v.post('/api/forum/topics/new', { Category: 'general', Title: 'T', Text: 'x' });
+    await v.post('/api/forum/replies/delete', { Id: 1 });
+    A.equal((await v.get('/api/forum/topic?id=1')).Replies[0].Author, '');
+  } finally {
+    site.stop();
+  }
+  const store = open_store(join(folder, 'bulk'));
+  const Item = record('Bulk_Item', { Id: Positive });
+  const c = store.collection('bulk', Item, { max: 3000 });
+  const file = join(folder, 'bulk', 'bulk.json');
+  A.equal(c.put_all(Array.from({ length: 2500 }, (_, i) => Item.make({ Id: i + 1 }))), true);
+  A.equal(c.put_all(Array.from({ length: 501 }, (_, i) => Item.make({ Id: i + 2501 }))), false, 'all or none');
+  A.deepEqual([c.size, c.next_id()], [2500, 2501]);
+  const was = statSync(file).ino;
+  c.remove_all([]);
+  c.put_all([]);
+  A.equal(statSync(file).ino, was, 'nothing to do writes nothing');
+  c.remove_all(c.all().map((x) => x.Id));
+  A.equal(JSON.parse(readFileSync(file, 'utf8')).items.length, 0);
+});
+
+/** Another site, its own folder and server, with SETTINGS over the plain ones. */
+async function other_site(settings) {
+  const at = mkdtempSync(join(tmpdir(), 'firmamentum-site-'));
+  const all = { Title: 'Another', Features: ['Comments', 'Forum', 'Social', 'Mail'], Categories: [{ Key: 'general', Title: 'General' }], ...settings };
+  writeFileSync(join(at, 'site.json'), JSON.stringify(all));
+  const made = site_server(at, { origin: ORIGIN, log: () => {} });
+  await new Promise((r) => made.server.listen(0, '127.0.0.1', r));
+  const { port } = made.server.address();
+  const root = `http://127.0.0.1:${port}`;
+  const stop_server = () => {
+    made.server.close();
+    made.server.closeAllConnections();
+  };
+  return {
+    folder: at, settings: all, port, base: root, accounts: made.accounts, stop_server,
+    stop() {
+      stop_server();
+      rmSync(at, { recursive: true, force: true });
+    },
+    visitor() {
+      let cookie = '';
+      const ask = async (path, init) => {
+        const res = await fetch(root + path, { ...init, headers: { Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: cookie } });
+        for (const c of res.headers.getSetCookie()) cookie = c.split(';')[0];
+        return res.json();
+      };
+      return { get: (path) => ask(path, {}), post: (path, body) => ask(path, { method: 'POST', body: JSON.stringify(body) }) };
+    },
+  };
+}

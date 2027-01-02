@@ -12,6 +12,7 @@
 // Every request body is read into its type before a handler sees it.
 
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { readFile } from 'node:fs/promises';
 import { join, normalize, extname, sep, resolve } from 'node:path';
 import { from_json, to_json } from '../firmamentum/index.js';
@@ -65,7 +66,7 @@ export function api_table() {
 
 /**
  * The server for a site.
- * @param {{ site_folder: string, kit_folder: string, origin: string, api: any, accounts: any, log?: (s: string) => void }} o
+ * @param {{ site_folder: string, kit_folder: string, origin: string, api: any, accounts: any, behind_proxy?: boolean, log?: (s: string) => void }} o
  */
 export function make_server(o) {
   const site_folder = resolve(o.site_folder);
@@ -93,7 +94,7 @@ export function make_server(o) {
   };
 
   const server = createServer(async (req, res) => {
-    const ip = req.socket.remoteAddress ?? '';
+    const ip = visitor_of(req, o.behind_proxy === true);
     const t = Date.now();
     let c = counts.get(ip);
     if (!c || c.until <= t) c = { count: 0, until: t + 60_000 };
@@ -233,6 +234,21 @@ export function make_server(o) {
   }
 
   return server;
+}
+
+/**
+ * The address a request comes from. Behind a web server, every connection
+ * is that server's: the visitor's address is the last one in
+ * X-Forwarded-For, which that server wrote (any before it, the visitor may
+ * have made up). Without one, that header is anyone's to write, and is not
+ * read.
+ * @param {import('node:http').IncomingMessage} req @param {boolean} behind_proxy
+ */
+function visitor_of(req, behind_proxy) {
+  const own = req.socket.remoteAddress ?? '';
+  if (!behind_proxy) return own;
+  const last = String(req.headers['x-forwarded-for'] ?? '').split(',').pop()?.trim() ?? '';
+  return isIP(last) ? last : own;
 }
 
 /** The body's bytes, or null past the limit. @param {import('node:http').IncomingMessage} req */

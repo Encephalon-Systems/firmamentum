@@ -80,8 +80,14 @@ export function install(o) {
     if (!letters.put(Stored_Letter.make({ Id: id, From: me.Name, To: Recipients.make(to), Subject: v.Subject.trim(), Text: v.Text, Sent: now() }))) {
       return refused('This site has as many letters as it can hold.');
     }
-    copies.put(Copy.make({ Key: `${id}:${me.Name}:Sent`, Letter: id, Owner: me.Name, Folder: 'Sent', Read: true }));
-    for (const n of to) copies.put(Copy.make({ Key: `${id}:${n}:Inbox`, Letter: id, Owner: n, Folder: 'Inbox', Read: false }));
+    const made = copies.put_all([
+      Copy.make({ Key: `${id}:${me.Name}:Sent`, Letter: id, Owner: me.Name, Folder: 'Sent', Read: true }),
+      ...to.map((n) => Copy.make({ Key: `${id}:${n}:Inbox`, Letter: id, Owner: n, Folder: 'Inbox', Read: false })),
+    ]);
+    if (!made) {
+      letters.remove(id);
+      return refused('This site has as many letters as it can hold.');
+    }
     return done;
   });
 
@@ -89,22 +95,23 @@ export function install(o) {
     const me = o.accounts.need(ctx);
     const mine = copies.all().filter((c) => c.Letter === v.Id && c.Owner === me.Name);
     if (mine.length === 0) return refused('That letter is gone.');
-    for (const c of mine) copies.remove(c.Key);
-    forget_if_unkept(v.Id);
+    copies.remove_all(mine.map((c) => c.Key));
+    forget_unkept([v.Id]);
     return done;
   });
 
-  /** @param {number} id */
-  function forget_if_unkept(id) {
-    if (!copies.all().some((c) => c.Letter === id)) letters.remove(id);
+  /** Forget those of the letters IDS that nobody keeps a copy of. @param {number[]} ids */
+  function forget_unkept(ids) {
+    const kept = new Set(copies.all().map((c) => c.Letter));
+    letters.remove_all(ids.filter((id) => !kept.has(id)));
   }
 
   o.accounts.when_gone((name) => {
     const theirs = copies.all().filter((c) => c.Owner === name);
-    copies.remove(...theirs.map((c) => c.Key));
-    for (const c of theirs) forget_if_unkept(c.Letter);
+    copies.remove_all(theirs.map((c) => c.Key));
+    forget_unkept(theirs.map((c) => c.Letter));
     // Letters others keep no longer name their writer: whoever takes the
     // name next did not write them.
-    for (const l of letters.all()) if (l.From === name) letters.put(Stored_Letter.with(l, { From: '' }));
+    letters.put_all(letters.all().filter((l) => l.From === name).map((l) => Stored_Letter.with(l, { From: '' })));
   });
 }

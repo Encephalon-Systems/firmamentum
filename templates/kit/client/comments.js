@@ -6,7 +6,7 @@
 import { component, h, record, form, text_field, string_type, Natural, Boolean } from '../firmamentum/index.js';
 import { Me, Thread, Comments, New_Comment, Comment_Edit, Which, Public_Site } from '../shared/types.js';
 import { app } from './shell.js';
-import { ago, paragraphs } from './parts.js';
+import { ago, paragraphs, acting } from './parts.js';
 
 const Problem_Text = string_type('Comment_Problem', { max: 300 });
 const Writing = form('Writing', { Text: text_field(string_type('Comment_Draft', { min: 1, max: 5000 }), { label: 'Your comment', multiline: true }) });
@@ -24,25 +24,15 @@ const State = record('Box_State', {
   Busy: Boolean,
 });
 
-/** Send an action; on success reload the comments, else show why. @param {Function} send @param {Promise<any>} doing @param {string} [then] */
-function acting(send, doing, then) {
-  send('Start');
-  doing.then((r) => {
-    if (!r.Ok) send('Failed', r.Problem);
-    else {
-      if (then) send(then);
-      app.reload();
-    }
-  });
-}
-
 export const Comments_Box = component('Comments_Box', {
   props: Box_Props,
   state: State,
   init: () => State.make({ New: Writing.empty(), Replying: 0, Reply: Answer.empty(), Editing: 0, Edit: Change.empty(), Problem: '', Busy: false }),
   messages: {
     New_Edit: Writing.Edit, New_Invalid: null, Reply_To: Natural, Reply_Edit: Answer.Edit, Reply_Invalid: null,
-    Edit_Of: Natural, Edit_Edit: Change.Edit, Edit_Invalid: null, Start: null, Failed: Problem_Text, Cleared: null,
+    Edit_Of: Natural, Edit_Edit: Change.Edit, Edit_Invalid: null, Start: null, Failed: Problem_Text,
+    // Each clears its own part, and leaves what is typed in the others.
+    Posted: null, Replied: null, Changed: null, Done: null,
   },
   update(s, m, v, p) {
     switch (m) {
@@ -60,7 +50,10 @@ export const Comments_Box = component('Comments_Box', {
       case 'Edit_Invalid': return State.with(s, { Edit: Change.tried(s.Edit) });
       case 'Start': return State.with(s, { Busy: true, Problem: '' });
       case 'Failed': return State.with(s, { Busy: false, Problem: v });
-      default: return State.with(s, { New: Writing.empty(), Replying: 0, Editing: 0, Busy: false, Problem: '' });
+      case 'Posted': return State.with(s, { New: Writing.empty(), Busy: false });
+      case 'Replied': return State.with(s, { Replying: 0, Busy: false });
+      case 'Changed': return State.with(s, { Editing: 0, Busy: false });
+      default: return State.with(s, { Busy: false });
     }
   },
   view(p, s, send) {
@@ -78,19 +71,19 @@ export const Comments_Box = component('Comments_Box', {
               ? Change.view(s.Edit, {
                 edit: (/** @type {any} */ e) => send('Edit_Edit', e),
                 invalid: () => send('Edit_Invalid'),
-                submit: (/** @type {any} */ v) => acting(send, app.act('/api/comments/edit', Comment_Edit, Comment_Edit.make({ Id: c.Id, Text: v.Text })), 'Cleared'),
+                submit: (/** @type {any} */ v) => acting(send, app.act('/api/comments/edit', Comment_Edit, Comment_Edit.make({ Id: c.Id, Text: v.Text })), 'Changed'),
               }, { submit_label: 'Save', busy: s.Busy, id: `change-${c.Id}` })
               : h('div', { class: 'text' }, ...paragraphs(c.Text)),
             p.Me.Signed_In ? h('p', { class: 'actions' },
               h('button', { class: 'link', on_click: () => send('Reply_To', s.Replying === c.Id ? 0 : c.Id) }, s.Replying === c.Id ? 'Cancel' : 'Reply'),
               c.Author === p.Me.Name ? h('button', { class: 'link', on_click: () => send('Edit_Of', s.Editing === c.Id ? 0 : c.Id) }, s.Editing === c.Id ? 'Cancel' : 'Edit') : null,
               c.Author === p.Me.Name || p.Me.Admin
-                ? h('button', { class: 'link danger', on_click: () => acting(send, app.act('/api/comments/delete', Which, Which.make({ Id: c.Id })), 'Cleared') }, 'Delete')
+                ? h('button', { class: 'link danger', on_click: () => acting(send, app.act('/api/comments/delete', Which, Which.make({ Id: c.Id })), 'Done') }, 'Delete')
                 : null) : null,
             s.Replying === c.Id ? Answer.view(s.Reply, {
               edit: (/** @type {any} */ e) => send('Reply_Edit', e),
               invalid: () => send('Reply_Invalid'),
-              submit: (/** @type {any} */ v) => acting(send, app.act('/api/comments/new', New_Comment, New_Comment.make({ Thread: p.Thread, Parent: c.Id, Text: v.Text })), 'Cleared'),
+              submit: (/** @type {any} */ v) => acting(send, app.act('/api/comments/new', New_Comment, New_Comment.make({ Thread: p.Thread, Parent: c.Id, Text: v.Text })), 'Replied'),
             }, { submit_label: 'Reply', busy: s.Busy, id: `answer-${c.Id}` }) : null),
         level(c.Id, depth + 1))));
     };
@@ -101,7 +94,7 @@ export const Comments_Box = component('Comments_Box', {
         ? Writing.view(s.New, {
           edit: (/** @type {any} */ e) => send('New_Edit', e),
           invalid: () => send('New_Invalid'),
-          submit: (/** @type {any} */ v) => acting(send, app.act('/api/comments/new', New_Comment, New_Comment.make({ Thread: p.Thread, Parent: 0, Text: v.Text })), 'Cleared'),
+          submit: (/** @type {any} */ v) => acting(send, app.act('/api/comments/new', New_Comment, New_Comment.make({ Thread: p.Thread, Parent: 0, Text: v.Text })), 'Posted'),
         }, { submit_label: 'Post the comment', busy: s.Busy, id: `writing-${p.Thread.toLowerCase().replace(/[^a-z0-9-]/g, '-')}` })
         : h('p', { class: 'sign-in-to-comment' }, h('a', { href: '/#/sign-in' }, 'Sign in'), ' to comment.'),
       level(0, 0) ?? h('p', { class: 'none' }, 'No comments yet.'));

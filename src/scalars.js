@@ -13,7 +13,7 @@
 // and the operations its kind has (below).
 
 import { Constraint_Error, Program_Error, shown } from './errors.js';
-import { brand, is_type } from './brand.js';
+import { brand, is_type, narrows, set_copier, copier_of } from './brand.js';
 import { freeze, is_safe_integer, is_integer, is_finite, same, own, set_own, matches, map_has, string_is_well_formed, code_points } from './primordials.js';
 
 /**
@@ -457,6 +457,9 @@ export function subtype(name, base, predicate, says = 'its predicate') {
       subtype(sub_name, narrower(sub_name, lo, hi), predicate, says);
   }
   type = make_type(name, base.kind, why, (v) => base.image(v), ops);
+  narrows(type, base);
+  const copy = copier_of(base);
+  if (copy !== undefined) set_copier(type, copy);
   return type;
 }
 

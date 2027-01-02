@@ -43,7 +43,7 @@ export function install(o) {
   });
   /** @param {any} r */
   const shown_reply = (r) => Reply.make({
-    Id: r.Id, Author: r.Author, Display: r.Deleted ? '' : display_of(o.accounts, r.Author),
+    Id: r.Id, Author: r.Deleted ? '' : r.Author, Display: r.Deleted ? '' : display_of(o.accounts, r.Author),
     Text: r.Deleted ? '' : r.Text, Posted: r.Posted, Edited: r.Edited, Deleted: r.Deleted,
   });
   /** @param {string} text */
@@ -133,7 +133,7 @@ export function install(o) {
   });
 
   o.accounts.when_gone((name) => {
-    for (const r of replies.all()) if (r.Author === name) replies.put(Stored_Reply.with(r, { Author: '', Text: '', Deleted: true }));
-    for (const t of topics.all()) if (t.Author === name) topics.put(Stored_Topic.with(t, { Author: '' }));
+    replies.put_all(replies.all().filter((r) => r.Author === name).map((r) => Stored_Reply.with(r, { Author: '', Text: '', Deleted: true })));
+    topics.put_all(topics.all().filter((t) => t.Author === name).map((t) => Stored_Topic.with(t, { Author: '' })));
   });
 }

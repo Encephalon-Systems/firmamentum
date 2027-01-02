@@ -51,15 +51,27 @@ Everything but `Title` may be left out.
 | `Footer`        | The small print at the bottom. | none |
 | `Features`      | Any of `"Comments"`, `"Forum"`, `"Social"`, `"Mail"`. | accounts only |
 | `Open_Sign_Up`  | `false` to stop new accounts. | `true` |
-| `Admins`        | Account names who may take anything down and lock topics. | nobody |
+| `Admins`        | Account names who may take anything down and lock topics. Nobody can join under one: you make the account (below). | nobody |
 | `Categories`    | The forum's: `{ "Key": "help", "Title": "Help", "About": "..." }`. Keys are small letters, digits and `-`. | (needed for a forum) |
 | `Limits`        | The longest `Comment`, `Post`, `Forum` post and `Mail` letter, in characters. Only smaller than 5000, 500, 20000 and 50000. | those |
 | `Max_Accounts`  | The most accounts the site will hold. | 10,000 |
 | `Max_Items`     | The most of each kind of thing (comments, posts...). | 100,000 |
-| `Server`        | `Host`, `Port`, and `Origin`: the address visitors use, like `"https://example.org"`. | 127.0.0.1, 8000 |
+| `Server`        | `Host`, `Port`, and `Origin`: the address visitors use, like `"https://example.org"`. `Behind_Proxy`: `true` when a web server is in front (below). | 127.0.0.1, 8000, `false` |
 
 A setting that is wrong stops the server before it serves anything, and
 says which one.
+
+### Making an admin
+
+Put the name in `Admins`, then, with the site stopped:
+
+```sh
+node templates/kit/make_admin.mjs templates/forum the_name
+```
+
+It asks for a password and makes the account. For a name that has an account
+already, it changes the password and signs it out everywhere, so this is also
+how an admin gets back in after forgetting one. Start the site again after it.
 
 ### Comments on your own pages
 
@@ -85,9 +97,18 @@ digits and `. _ / -`. Each name has its own comments.
 - **Back up the `data/` folder.** It is the whole site: accounts, posts,
   letters. It is never served. Its files are JSON, written whole and safely
   after each change.
-- The limits on sign-in tries and posting count by address. Behind a web
-  server every visitor has the web server's address, so those limits are
-  shared. The per-account limits still hold.
+- Set `Server.Behind_Proxy` to `true`. The limits on requests and sign-in
+  tries count by visitor's address, and behind a web server that address is
+  in the `X-Forwarded-For` header. Without the setting all visitors share one
+  limit, and a few of them at once use it up. Caddy sends the header by
+  itself. nginx needs this line beside its `proxy_pass`:
+
+  ```
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  ```
+
+  Leave it `false` with no web server in front: anyone could then write the
+  header and have no limits.
 
 ## What it guards against
 
@@ -122,7 +143,7 @@ digits and `. _ / -`. Each name has its own comments.
 - **The store is for a small site**: thousands of accounts, tens of
   thousands of posts. It keeps everything in memory and writes each
   collection whole. A bigger site would put a database behind
-  `kit/server/store.mjs`, which the features use through five functions.
+  `kit/server/store.mjs`, which the features use through a few functions.
 - There is no way yet to reset a forgotten password: it would need e-mail
   to the outside world (above).
 
