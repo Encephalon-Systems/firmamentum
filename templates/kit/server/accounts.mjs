@@ -11,6 +11,11 @@
 // - Failed sign-ins are limited: 5 for a name and 30 from one address in a
 //   quarter of an hour. A try counts from when it begins, so many at once
 //   are no way round it.
+// - So are wrong passwords given by someone signed in, to change the
+//   password or delete the account: 5 for a session. By session, not name:
+//   whoever holds a stolen one cannot keep the owner from changing the
+//   password in another browser.
+// - One address may make 50 accounts a day.
 // - Hashing takes a while, and other requests go on meanwhile: whatever was
 //   read before it is read again after it.
 // - An account has at most ten sessions; signing in once more ends the
@@ -38,6 +43,10 @@ const Session = record('Session', { Key: Hex, Name, Expires: Time });
 const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const SESSION_DAYS = 30;
 const SESSIONS_EACH = 10;
+const QUARTER_HOUR = 15 * 60_000;
+const DAY = 86_400_000;
+const JOINS_A_DAY = 50;
+const WAIT = 'Too many tries. Wait a quarter of an hour.';
 
 /** The scrypt hash of PASSWORD with SALT, as hex. @param {string} password @param {string} salt */
 function hash_of(password, salt) {
@@ -63,13 +72,13 @@ export function accounts(store, site, options = {}) {
   const failures = new Map();
   const dummy_salt = randomBytes(16).toString('hex');
 
-  /** Whether KEY has failed too often lately; with ADD, count one more. @param {string} k @param {number} most @param {boolean} more */
-  function too_many(k, most, more) {
+  /** Whether KEY has failed too often lately; with MORE, count one more, forgotten WINDOW milliseconds after the first. @param {string} k @param {number} most @param {boolean} more @param {number} [window] */
+  function too_many(k, most, more, window = QUARTER_HOUR) {
     const t = now().Milliseconds;
     let f = failures.get(k);
     if (f && f.until <= t) f = undefined;
     if (more) {
-      f = f ? { count: f.count + 1, until: f.until } : { count: 1, until: t + 15 * 60_000 };
+      f = f ? { count: f.count + 1, until: f.until } : { count: 1, until: t + window };
       failures.set(k, f);
       if (failures.size > 100_000) failures.clear();   //  a flood: forget, rather than run out of memory
     }
@@ -138,16 +147,22 @@ export function accounts(store, site, options = {}) {
     api.post('/api/account/signup', Sign_Up, async (ctx, v) => {
       if (!site.Open_Sign_Up) return refused('This site is not taking new accounts.');
       if (site.Admins.includes(v.Name)) return refused('That name is kept for whoever runs this site. Try another.');
-      if (too_many(`ip:${ctx.ip}`, 30, false)) return refused('Too many tries. Wait a quarter of an hour.');
+      if (too_many(`ip:${ctx.ip}`, 30, false)) return refused(WAIT);
       if (people.get(v.Name)) {
         too_many(`ip:${ctx.ip}`, 30, true);
         return refused('That name is taken. Try another.');
       }
       if (v.Password.toLowerCase().includes(v.Name)) return refused('The password must not contain the name.');
+      const joins = `join:${ctx.ip}`;
+      if (too_many(joins, JOINS_A_DAY, false)) return refused('Too many accounts were made from your address today. Try again tomorrow.');
+      too_many(joins, JOINS_A_DAY, true, DAY);   //  from when it begins; given back if none is made
       const salt = randomBytes(16).toString('hex');
       const account = Account.make({ Name: v.Name, Display: v.Display, Salt: salt, Hash: await hash_of(v.Password, salt), Joined: now() });
-      if (people.get(v.Name)) return refused('That name is taken. Try another.');   //  taken while hashing
-      if (!people.put(account)) return refused('This site has as many accounts as it can hold.');
+      const taken = people.get(v.Name) !== undefined;   //  while hashing
+      if (taken || !people.put(account)) {
+        forgive(joins);
+        return refused(taken ? 'That name is taken. Try another.' : 'This site has as many accounts as it can hold.');
+      }
       end_all(v.Name);   //  none should be left from an earlier account of the name; if one is, it is not theirs
       ctx.set_session(start(v.Name));
       return done;
@@ -155,7 +170,7 @@ export function accounts(store, site, options = {}) {
 
     api.post('/api/account/login', Sign_In, async (ctx, v) => {
       if (too_many(`name:${v.Name}`, 5, false) || too_many(`ip:${ctx.ip}`, 30, false)) {
-        return refused('Too many tries. Wait a quarter of an hour.');
+        return refused(WAIT);
       }
       too_many(`name:${v.Name}`, 5, true);
       too_many(`ip:${ctx.ip}`, 30, true);
@@ -184,7 +199,7 @@ export function accounts(store, site, options = {}) {
 
     api.post('/api/account/password', New_Password, async (ctx, v) => {
       const me = need(ctx);
-      if (!(await matches(me, v.Old))) return refused('The present password is not right.');
+      if (!(await proves(ctx, me, v.Old))) return refused('The present password is not right.');
       if (v.New.toLowerCase().includes(me.Name)) return refused('The password must not contain the name.');
       const salt = randomBytes(16).toString('hex');
       const hash = await hash_of(v.New, salt);
@@ -198,7 +213,7 @@ export function accounts(store, site, options = {}) {
 
     api.post('/api/account/delete', Confirm, async (ctx, v) => {
       const me = need(ctx);
-      if (!(await matches(me, v.Password)) || !still(me)) return refused('The password is not right.');
+      if (!(await proves(ctx, me, v.Password)) || !still(me)) return refused('The password is not right.');
       end_all(me.Name);
       people.remove(me.Name);
       for (const f of on_gone) f(me.Name);
@@ -207,10 +222,19 @@ export function accounts(store, site, options = {}) {
     });
   }
 
-  /** @param {any} account @param {string} password */
-  async function matches(account, password) {
+  /**
+   * Whether PASSWORD is that of ACCOUNT, which the request is signed in to;
+   * a refusal when its session has been wrong too often.
+   * @param {any} ctx @param {any} account @param {string} password
+   */
+  async function proves(ctx, account, password) {
+    const tries = `session:${key_of(ctx.token)}`;
+    if (too_many(tries, 5, false)) throw new Refusal(WAIT);
+    too_many(tries, 5, true);
     const hash = await hash_of(password, account.Salt);
-    return timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(account.Hash, 'hex'));
+    const right = timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(account.Hash, 'hex'));
+    if (right) failures.delete(tries);
+    return right;
   }
 
   /**

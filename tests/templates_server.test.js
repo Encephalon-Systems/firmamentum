@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { site_server } from '../templates/kit/serve.mjs';
 import { open_store } from '../templates/kit/server/store.mjs';
-import { record, Positive } from '../src/index.js';
+import { record, Positive, time_of } from '../src/index.js';
 
 const ORIGIN = 'http://site.test';
 let folder;
@@ -534,6 +534,45 @@ test('make_admin.mjs makes the account, and will not while the site runs', async
   }
 });
 
+test('accounts: a stolen session cannot guess the password, nor lock the owner out', async () => {
+  const wait = 'Too many tries. Wait a quarter of an hour.';
+  for (const [path, body, wrong] of [
+    ['password', (p) => ({ Old: p, New: 'another long password' }), 'The present password is not right.'],
+    ['delete', (p) => ({ Password: p }), 'The password is not right.'],
+  ]) {
+    const name = `held_${path}`;
+    const thief = await member(name);
+    const tries = await Promise.all(Array.from({ length: 8 }, (_, i) => thief.post(`/api/account/${path}`, body(`guess ${i}`))));   //  at once
+    A.deepEqual(tries.map((r) => r.body.Problem).sort(), [...Array(5).fill(wrong), ...Array(3).fill(wait)].sort());
+    A.equal((await thief.post(`/api/account/${path}`, body(PASSWORD))).body.Problem, wait, 'even the right one');
+    A.equal((await thief.post(`/api/account/${path === 'delete' ? 'password' : 'delete'}`, path === 'delete' ? { Old: PASSWORD, New: 'another long password' } : { Password: PASSWORD })).body.Problem, wait, 'nor by the other form');
+    const owner = visitor();
+    A.equal((await owner.post('/api/account/login', { Name: name, Password: PASSWORD })).body.Ok, true);
+    for (let i = 0; i < 4; i++) A.equal((await owner.post(`/api/account/${path}`, body('a slip'))).body.Problem, wrong);
+    A.equal((await owner.post(`/api/account/${path}`, body(PASSWORD))).body.Ok, true);
+  }
+});
+
+test('accounts: fifty a day from one address, counting only those made', async () => {
+  let t = 1_800_000_000_000;
+  const site = await other_site({ Server: { Behind_Proxy: true } }, { now: () => time_of(t) });
+  const join_as = async (name, ip) => (await site.visitor({ 'X-Forwarded-For': ip }).post('/api/account/signup', { Name: name, Display: name, Password: PASSWORD }));
+  try {
+    // Two at once for one name: one is made, and the other counts for nothing.
+    A.deepEqual((await Promise.all([join_as('twin', '203.0.113.1'), join_as('twin', '203.0.113.1')])).map((r) => r.Ok).sort(), [false, true]);
+    const more = await Promise.all(Array.from({ length: 52 }, (_, i) => join_as(`bot_${i}`, '203.0.113.1')));
+    A.equal(more.filter((r) => r.Ok).length, 49);
+    A.equal(more.find((r) => !r.Ok).Problem, 'Too many accounts were made from your address today. Try again tomorrow.');
+    A.equal((await join_as('other', '203.0.113.2')).Ok, true, 'another address');
+    t += 3_600_000;
+    A.equal((await join_as('hour', '203.0.113.1')).Ok, false);
+    t += 86_400_000;
+    A.equal((await join_as('day', '203.0.113.1')).Ok, true);
+  } finally {
+    site.stop();
+  }
+});
+
 test('behind a web server each visitor has their own limit; without one the header is nobody\'s', async () => {
   const flood = async (site, from) => {
     const last = [];
@@ -585,11 +624,11 @@ test('what was taken down names nobody; taking much down is one write', async ()
 });
 
 /** Another site, its own folder and server, with SETTINGS over the plain ones. */
-async function other_site(settings) {
+async function other_site(settings, options = {}) {
   const at = mkdtempSync(join(tmpdir(), 'firmamentum-site-'));
   const all = { Title: 'Another', Features: ['Comments', 'Forum', 'Social', 'Mail'], Categories: [{ Key: 'general', Title: 'General' }], ...settings };
   writeFileSync(join(at, 'site.json'), JSON.stringify(all));
-  const made = site_server(at, { origin: ORIGIN, log: () => {} });
+  const made = site_server(at, { origin: ORIGIN, log: () => {}, ...options });
   await new Promise((r) => made.server.listen(0, '127.0.0.1', r));
   const { port } = made.server.address();
   const root = `http://127.0.0.1:${port}`;
@@ -603,10 +642,10 @@ async function other_site(settings) {
       stop_server();
       rmSync(at, { recursive: true, force: true });
     },
-    visitor() {
+    visitor(extra = {}) {
       let cookie = '';
       const ask = async (path, init) => {
-        const res = await fetch(root + path, { ...init, headers: { Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: cookie } });
+        const res = await fetch(root + path, { ...init, headers: { Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: cookie, ...extra } });
         for (const c of res.headers.getSetCookie()) cookie = c.split(';')[0];
         return res.json();
       };

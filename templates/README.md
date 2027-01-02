@@ -116,6 +116,8 @@ digits and `. _ / -`. Each name has its own comments.
   compared in constant time. Signing in to a name that does not exist takes
   as long as to one that does. Five wrong passwords make a name wait a
   quarter of an hour, and thirty from one address do the same for it.
+  Someone already signed in gets five tries too, at changing the password or
+  deleting the account. One address may make fifty accounts a day.
 - **Sessions** are random, sent as a cookie that page scripts cannot read
   and other sites cannot make the browser send. Only a hash of each is kept.
   A new password signs out every other browser. An account may be signed in on
