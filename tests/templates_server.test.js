@@ -2,12 +2,14 @@
 // refuses before any feature sees a request, and each feature's rules.
 import { test, before, after } from 'node:test';
 import { strict as A } from 'node:assert';
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, rmSync, statSync, cpSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { site_server } from '../templates/kit/serve.mjs';
+import { home_of, drop_oldest } from '../templates/kit/server/http.mjs';
+import { shown_name } from '../templates/kit/server/features/common.mjs';
 import { open_store } from '../templates/kit/server/store.mjs';
 import { record, Positive, time_of } from '../src/index.js';
 
@@ -568,6 +570,154 @@ test('accounts: fifty a day from one address, counting only those made', async (
     A.equal((await join_as('hour', '203.0.113.1')).Ok, false);
     t += 86_400_000;
     A.equal((await join_as('day', '203.0.113.1')).Ok, true);
+  } finally {
+    site.stop();
+  }
+});
+
+test('files: a copy of the data under another name is not served', async () => {
+  const site = await other_site({});
+  try {
+    await site.visitor().post('/api/account/signup', { Name: 'ann', Display: 'Ann', Password: PASSWORD });
+    for (const name of ['backup', 'data-old']) {
+      cpSync(join(site.folder, 'data'), join(site.folder, name), { recursive: true });
+      for (const file of ['accounts.json', 'accounts.JSON']) A.equal((await fetch(`${site.base}/${name}/${file}`)).status, 404);
+    }
+  } finally {
+    site.stop();
+  }
+});
+
+test('names: what hides or misleads is not one to be called by', async () => {
+  const site = await other_site({});
+  try {
+    const v = site.visitor();
+    await v.post('/api/account/signup', { Name: 'ann', Display: 'Ann', Password: PASSWORD });
+    for (const Display of ['\u3164', '\u2800', ' \u200d ', '\u202egnp.exe', 'a\nb', 'The\u200bOwner', 'x\u2066', 'a\u2028b']) {
+      A.equal((await v.post('/api/account/display', { Display })).Ok, false, JSON.stringify(Display));
+    }
+    for (const Display of ['Zoë O\u2019Neil', '\u5f20\u4f1f', '\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645', '\u{1F469}\u200d\u{1F4BB}', '\u2764\ufe0f', '7']) {
+      A.equal((await v.post('/api/account/display', { Display })).Ok, true, Display);
+    }
+  } finally {
+    site.stop();
+  }
+  // One kept from before: the account's own name is shown in its place.
+  A.equal(shown_name({ Name: 'old', Display: '\u202eold' }), 'old');
+});
+
+test('accounts: a stranger cannot keep a name\'s owner out, nor many together guess on', async () => {
+  const site = await other_site({ Server: { Behind_Proxy: true } });
+  const from = (ip) => site.visitor({ 'X-Forwarded-For': ip });
+  const wait = 'Too many tries. Wait a quarter of an hour.';
+  const login = async (ip, Password) => (await from(ip).post('/api/account/login', { Name: 'ann', Password }));
+  try {
+    await from('203.0.113.1').post('/api/account/signup', { Name: 'ann', Display: 'Ann', Password: PASSWORD });
+    for (let i = 0; i < 5; i++) await login('203.0.113.9', 'x');
+    A.equal((await login('203.0.113.9', PASSWORD)).Problem, wait);
+    A.equal((await login('203.0.113.1', PASSWORD)).Ok, true, 'the owner, elsewhere');
+    // 5 so far; 95 more from 19 other addresses is the hundred.
+    await Promise.all(Array.from({ length: 95 }, (_, i) => login(`198.51.100.${i % 19}`, 'x')));
+    A.equal((await login('203.0.113.1', PASSWORD)).Problem, wait);
+  } finally {
+    site.stop();
+  }
+});
+
+test('addresses: an IPv6 home is one, however many it has', () => {
+  for (const [a, four, three] of [
+    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::/64', '2001:db8:1::/48'],
+    ['2001:0DB8:1:2::9', '2001:db8:1:2::/64', '2001:db8:1::/48'],
+    ['2001:db8::7', '2001:db8:0:0::/64', '2001:db8:0::/48'],
+    ['::1', '0:0:0:0::/64', '0:0:0::/48'],
+    ['fe80::1%eth0', 'fe80:0:0:0::/64', 'fe80:0:0::/48'],
+    ['::ffff:203.0.113.5', '203.0.113.5', '203.0.113.5'],
+    ['203.0.113.5', '203.0.113.5', '203.0.113.5'],
+    ['', '', ''],
+  ]) A.deepEqual([home_of(a, 4), home_of(a, 3)], [four, three], a);
+  const m = new Map([[1, 0], [2, 0], [3, 0]]);
+  drop_oldest(m, 2);
+  drop_oldest(m, 2);
+  A.deepEqual([...m.keys()], [2, 3]);
+});
+
+test('accounts: fifty a day for a whole IPv6 network', async () => {
+  const site = await other_site({ Server: { Behind_Proxy: true } });
+  try {
+    const made = await Promise.all(Array.from({ length: 53 }, (_, i) => site.visitor({ 'X-Forwarded-For': `2001:db8:1:${i % 9}::${i + 1}` })
+      .post('/api/account/signup', { Name: `six_${i}`, Display: 'x', Password: PASSWORD })));
+    A.equal(made.filter((r) => r.Ok).length, 50);
+  } finally {
+    site.stop();
+  }
+});
+
+test('comments: a full thread finds room in what was taken down', async () => {
+  const one = (Id, Parent, Deleted) => ({ Id, Thread: 'home', Parent, Author: 'spam', Text: Deleted ? '' : 'x', Posted: { Milliseconds: 0 }, Edited: false, Deleted });
+  // 1 is answered by 2, still there; the rest is gone, 4 under 3.
+  const items = [one(1, 0, true), one(2, 1, false), one(3, 0, true), one(4, 3, true), ...Array.from({ length: 4996 }, (_, i) => one(i + 5, 0, true))];
+  const s = await another({}, { comments: { last_id: 5000, items } });
+  try {
+    const v = await member('ann');
+    A.equal((await v.post('/api/comments/new', { Thread: 'home', Parent: 0, Text: 'hello' })).body.Ok, true);
+    A.deepEqual((await v.get('/api/comments?thread=home')).body.map((c) => c.Id), [1, 2, 5001]);
+  } finally {
+    s.close();
+  }
+});
+
+test('an admin stops an account, and lets it back', async () => {
+  const site = await other_site({ Admins: ['owner'] });
+  try {
+    await site.accounts.make_admin('owner', PASSWORD);
+    const owner = site.visitor();
+    await owner.post('/api/account/login', { Name: 'owner', Password: PASSWORD });
+    const spam = site.visitor();
+    await spam.post('/api/account/signup', { Name: 'spam', Display: 'Buy this', Password: PASSWORD });
+    await spam.post('/api/comments/new', { Thread: 't', Parent: 0, Text: 'x' });
+    await spam.post('/api/forum/topics/new', { Category: 'general', Title: 'Buy this', Text: 'x' });
+    await spam.post('/api/social/posts/new', { Text: 'x' });
+    await spam.post('/api/social/about', { About: 'x' });
+    const stop = (v, Name, Take_Down = false) => v.post('/api/account/stop', { Name, Take_Down });
+    A.equal((await stop(spam, 'owner')).Problem, 'Only an admin may do that.');
+    A.equal((await spam.post('/api/account/allow', { Name: 'spam' })).Problem, 'Only an admin may do that.');
+    A.equal((await stop(site.visitor(), 'spam')).Problem, 'Sign in first.');
+    A.match((await stop(owner, 'owner')).Problem, /An admin cannot be stopped/);
+    A.equal((await stop(owner, 'nobody')).Problem, 'There is nobody by that name.');
+
+    A.equal((await stop(owner, 'spam')).Ok, true);
+    A.equal((await spam.get('/api/account/me')).Signed_In, false, 'signed out');
+    const login = async (Password) => (await spam.post('/api/account/login', { Name: 'spam', Password })).Problem;
+    A.equal(await login(PASSWORD), 'This account was stopped by an admin.');
+    A.equal(await login('wrong'), 'That name and password do not match.', 'told only to its owner');
+    A.equal((await owner.get('/api/comments?thread=t'))[0].Text, 'x', 'what it wrote stays');
+    A.equal((await owner.post('/api/account/allow', { Name: 'spam' })).Ok, true);
+    A.equal(await login(PASSWORD), '');
+
+    A.equal((await stop(owner, 'spam', true)).Ok, true);
+    A.equal((await owner.get('/api/comments?thread=t'))[0].Deleted, true);
+    A.equal((await owner.get('/api/forum/topics?category=general')).Topics[0].Title, 'This topic was taken down');
+    A.equal((await owner.get('/api/social/feed?everyone=1')).Posts.length, 0);
+    const left = await owner.get('/api/social/profile?name=spam');
+    A.deepEqual([left.Display, left.About], ['spam', '']);
+    A.equal((await spam.post('/api/account/signup', { Name: 'spam', Display: 'x', Password: PASSWORD })).Ok, false, 'the name is still taken');
+  } finally {
+    site.stop();
+  }
+});
+
+test('a visitor who breaks off is no error of the server\'s', async () => {
+  const logged = [];
+  const site = await other_site({}, { log: (x) => logged.push(x) });
+  try {
+    await new Promise((done) => {
+      const req = request(`${site.base}/api/account/login`, { method: 'POST', headers: { Origin: ORIGIN, 'Content-Type': 'application/json', 'Content-Length': 100 } });
+      req.on('error', () => {}).on('close', done);
+      req.write('{"a"');
+      setTimeout(() => req.destroy(), 50);
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    A.deepEqual(logged, []);
   } finally {
     site.stop();
   }

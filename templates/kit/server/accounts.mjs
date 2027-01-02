@@ -8,14 +8,17 @@
 //   (HttpOnly) and that other sites cannot make the browser send
 //   (SameSite=Strict). The server keeps only a hash of it, so a copy of the
 //   data folder signs nobody in.
-// - Failed sign-ins are limited: 5 for a name and 30 from one address in a
-//   quarter of an hour. A try counts from when it begins, so many at once
+// - Failed sign-ins are limited, in a quarter of an hour: 5 for a name from
+//   one address, 30 from one address, and 100 for a name from anywhere. So
+//   one stranger cannot keep a name's owner out, and many together still
+//   cannot guess on. A try counts from when it begins, so many at once
 //   are no way round it.
 // - So are wrong passwords given by someone signed in, to change the
 //   password or delete the account: 5 for a session. By session, not name:
 //   whoever holds a stolen one cannot keep the owner from changing the
 //   password in another browser.
 // - One address may make 50 accounts a day.
+// - An admin can stop an account: it is signed out, and cannot sign in.
 // - Hashing takes a while, and other requests go on meanwhile: whatever was
 //   read before it is read again after it.
 // - An account has at most ten sessions; signing in once more ends the
@@ -24,9 +27,9 @@
 //   is made on the server itself (make_admin.mjs).
 
 import { randomBytes, scrypt, timingSafeEqual, createHash } from 'node:crypto';
-import { record, string_type, Time, clock, add, earlier, days } from '../firmamentum/index.js';
-import { Name, Display, Me, Nothing, Sign_Up, Sign_In, New_Password, New_Display, Confirm, Outcome, Password } from '../shared/types.js';
-import { Refusal } from './http.mjs';
+import { record, string_type, Boolean, Time, clock, add, earlier, days } from '../firmamentum/index.js';
+import { Name, Display, Me, Nothing, Sign_Up, Sign_In, New_Password, New_Display, Confirm, Outcome, Password, Stop_Account, Allow_Account } from '../shared/types.js';
+import { Refusal, drop_oldest } from './http.mjs';
 import { shown_name } from './features/common.mjs';
 
 const Hex = string_type('Hex', { max: 256, pattern: /[0-9a-f]*/ });
@@ -37,6 +40,7 @@ export const Account = record('Account', {
   Salt: Hex,
   Hash: Hex,
   Joined: Time,
+  Stopped: { type: Boolean, default: false },   //  by an admin: it cannot sign in
 });
 const Session = record('Session', { Key: Hex, Name, Expires: Time });
 
@@ -66,7 +70,7 @@ export function accounts(store, site, options = {}) {
   const now = options.now ?? (() => clock());
   const people = store.collection('accounts', Account, { max: site.Max_Accounts, key: 'Name' });
   const sessions = store.collection('sessions', Session, { max: site.Max_Accounts * SESSIONS_EACH, key: 'Key' });
-  /** @type {((name: string) => void)[]} */
+  /** @type {((name: string, taken_down: boolean) => void)[]} */
   const on_gone = [];
   /** @type {Map<string, { count: number, until: number }>} */
   const failures = new Map();
@@ -80,7 +84,7 @@ export function accounts(store, site, options = {}) {
     if (more) {
       f = f ? { count: f.count + 1, until: f.until } : { count: 1, until: t + window };
       failures.set(k, f);
-      if (failures.size > 100_000) failures.clear();   //  a flood: forget, rather than run out of memory
+      drop_oldest(failures, 100_000);   //  a flood: forget the first, rather than run out of memory
     }
     return (f?.count ?? 0) >= most;
   }
@@ -106,7 +110,8 @@ export function accounts(store, site, options = {}) {
       sessions.remove(s.Key);
       return null;
     }
-    return people.get(s.Name) ?? null;
+    const account = people.get(s.Name);
+    return account && !account.Stopped ? account : null;
   }
 
   /** @param {any} account */
@@ -153,7 +158,7 @@ export function accounts(store, site, options = {}) {
         return refused('That name is taken. Try another.');
       }
       if (v.Password.toLowerCase().includes(v.Name)) return refused('The password must not contain the name.');
-      const joins = `join:${ctx.ip}`;
+      const joins = `join:${ctx.network}`;
       if (too_many(joins, JOINS_A_DAY, false)) return refused('Too many accounts were made from your address today. Try again tomorrow.');
       too_many(joins, JOINS_A_DAY, true, DAY);   //  from when it begins; given back if none is made
       const salt = randomBytes(16).toString('hex');
@@ -169,18 +174,18 @@ export function accounts(store, site, options = {}) {
     });
 
     api.post('/api/account/login', Sign_In, async (ctx, v) => {
-      if (too_many(`name:${v.Name}`, 5, false) || too_many(`ip:${ctx.ip}`, 30, false)) {
-        return refused(WAIT);
-      }
-      too_many(`name:${v.Name}`, 5, true);
-      too_many(`ip:${ctx.ip}`, 30, true);
+      /** @type {[string, number][]} */
+      const limits = [[`name:${v.Name} ${ctx.ip}`, 5], [`ip:${ctx.ip}`, 30], [`name:${v.Name}`, 100]];
+      if (limits.some(([k, most]) => too_many(k, most, false))) return refused(WAIT);
+      for (const [k, most] of limits) too_many(k, most, true);
       const account = people.get(v.Name);
       const hash = await hash_of(v.Password, account ? account.Salt : dummy_salt);
       const right = account !== undefined && timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(account.Hash, 'hex'));
       // Deleted, or given another password, while hashing: that one is no longer right.
       if (!right || !still(account)) return refused('That name and password do not match.');
-      forgive(`ip:${ctx.ip}`);
-      failures.delete(`name:${v.Name}`);
+      for (const [k] of limits) forgive(k);
+      failures.delete(limits[0][0]);
+      if (people.get(v.Name).Stopped) return refused('This account was stopped by an admin.');
       ctx.set_session(start(account.Name));
       return done;
     });
@@ -216,8 +221,30 @@ export function accounts(store, site, options = {}) {
       if (!(await proves(ctx, me, v.Password)) || !still(me)) return refused('The password is not right.');
       end_all(me.Name);
       people.remove(me.Name);
-      for (const f of on_gone) f(me.Name);
+      for (const f of on_gone) f(me.Name, false);
       ctx.set_session(null);
+      return done;
+    });
+
+    /** The account NAME, for an admin to stop or let back. @param {any} ctx @param {string} name */
+    const other = (ctx, name) => {
+      if (!is_admin(need(ctx))) throw new Refusal('Only an admin may do that.');
+      const account = people.get(name);
+      if (!account) throw new Refusal('There is nobody by that name.');
+      if (is_admin(account)) throw new Refusal('An admin cannot be stopped. Take the name out of Admins in site.json first.');
+      return account;
+    };
+
+    api.post('/api/account/stop', Stop_Account, (ctx, v) => {
+      const account = other(ctx, v.Name);
+      people.put(Account.with(account, { Stopped: true, ...(v.Take_Down ? { About: '', Display: account.Name } : {}) }));
+      end_all(account.Name);
+      if (v.Take_Down) for (const f of on_gone) f(account.Name, true);
+      return done;
+    });
+
+    api.post('/api/account/allow', Allow_Account, (ctx, v) => {
+      people.put(Account.with(other(ctx, v.Name), { Stopped: false }));
       return done;
     });
   }
@@ -251,7 +278,7 @@ export function accounts(store, site, options = {}) {
     const hash = await hash_of(password, salt);
     const there = people.get(name);
     const account = there
-      ? Account.with(there, { Salt: salt, Hash: hash })
+      ? Account.with(there, { Salt: salt, Hash: hash, Stopped: false })
       : Account.make({ Name: name, Display: name, Salt: salt, Hash: hash, Joined: now() });
     if (!people.put(account)) throw new Error('This site has as many accounts as it can hold.');
     end_all(name);
@@ -274,7 +301,10 @@ export function accounts(store, site, options = {}) {
     get: (name) => people.get(name),
     /** @param {any} account */
     put: (account) => people.put(account),
-    /** Call F with a name when its account is deleted. @param {(name: string) => void} f */
+    /**
+     * Call F with a name when its account is deleted, or an admin takes down
+     * all it wrote (then true as well). @param {(name: string, taken_down: boolean) => void} f
+     */
     when_gone: (f) => on_gone.push(f),
   });
 }

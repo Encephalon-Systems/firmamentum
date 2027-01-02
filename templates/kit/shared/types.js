@@ -16,8 +16,17 @@ import {
 export const Name = string_type('Name', { min: 3, max: 20, pattern: /[a-z0-9_]+/ });
 /** The name shown to others. */
 export const Display = string_type('Display', { min: 1, max: 40 });
-/** One as it may be chosen: with something in it to see. */
-export const Chosen_Display = string_type('Chosen_Display', { min: 1, max: 40, pattern: /[^]*[\p{L}\p{N}\p{P}\p{S}][^]*/u });
+/**
+ * One as it may be chosen: with something in it to see, and nothing that
+ * hides or misleads: no line breaks, no characters that turn text round
+ * (bidirectional controls), none that are letters to Unicode but blank to
+ * the eye (the Hangul fillers, the empty Braille pattern). The two joiners
+ * are let be: some scripts and emoji need them.
+ */
+export const Chosen_Display = string_type('Chosen_Display', {
+  min: 1, max: 40,
+  pattern: /(?=[^]*[\p{L}\p{N}\p{P}\p{S}])(?:\u200c|\u200d|(?![\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u115f\u1160\u3164\uffa0\u2800])[^])*/u,
+});
 export const Password = string_type('Password', { min: 10, max: 200 });
 
 /** Who is signed in. Name and Display are empty when nobody is. */
@@ -33,6 +42,11 @@ export const Sign_In = record('Sign_In', { Name: string_type('Typed_Name', { min
 export const New_Password = record('New_Password', { Old: string_type('Old_Password', { min: 1, max: 200 }), New: Password });
 export const New_Display = record('New_Display', { Display: Chosen_Display });
 export const Confirm = record('Confirm', { Password: string_type('Confirm_Password', { min: 1, max: 200 }) });
+
+/** An admin stops the account NAME, and with Take_Down takes down all it wrote. */
+export const Stop_Account = record('Stop_Account', { Name, Take_Down: Boolean });
+/** An admin lets NAME back in. */
+export const Allow_Account = record('Allow_Account', { Name });
 
 export const Nothing = record('Nothing', {});
 

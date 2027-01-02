@@ -6,7 +6,7 @@
 import { component, h, record, form, text_field, string_type, Natural, Boolean } from '../firmamentum/index.js';
 import { Me, Thread, Comments, New_Comment, Comment_Edit, Which, Public_Site } from '../shared/types.js';
 import { app } from './shell.js';
-import { ago, paragraphs, acting } from './parts.js';
+import { ago, who, paragraphs, acting } from './parts.js';
 
 const Problem_Text = string_type('Comment_Problem', { max: 300 });
 const Writing = form('Writing', { Text: text_field(string_type('Comment_Draft', { min: 1, max: 5000 }), { label: 'Your comment', multiline: true }) });
@@ -66,7 +66,7 @@ export const Comments_Box = component('Comments_Box', {
         c.Deleted
           ? h('p', { class: 'gone' }, 'This comment was taken down.')
           : h('article', null,
-            h('header', null, h('strong', null, c.Display), ' ', ago(c.Posted), c.Edited ? h('span', { class: 'edited' }, ' (edited)') : null),
+            h('header', null, ...who(c.Display, c.Author), ' ', ago(c.Posted), c.Edited ? h('span', { class: 'edited' }, ' (edited)') : null),
             s.Editing === c.Id
               ? Change.view(s.Edit, {
                 edit: (/** @type {any} */ e) => send('Edit_Edit', e),

@@ -1,9 +1,9 @@
 // @ts-check
 // Signing in, joining, and one's own account.
 
-import { component, h, record, form, text_field, string_type } from '../firmamentum/index.js';
+import { component, h, record, form, text_field, checkbox_field, string_type } from '../firmamentum/index.js';
 import {
-  Name, Chosen_Display, Password, Sign_Up, Sign_In, New_Password, New_Display, Confirm, New_About, Nothing, Profile,
+  Name, Chosen_Display, Password, Sign_Up, Sign_In, New_Password, New_Display, Confirm, New_About, Nothing, Profile, Stop_Account, Allow_Account,
 } from '../shared/types.js';
 import { app } from './shell.js';
 import { form_page } from './parts.js';
@@ -101,6 +101,28 @@ const Delete_Page = form_page('Delete_Part', {
   },
 });
 
+const Stop_Form = form('Stop_Form', {
+  Name: text_field(Name, { label: 'Account to stop', autocomplete: 'off', hint: 'The name after the @. It is signed out, and cannot sign in.', says: 'Account to stop: 3 to 20 small letters, digits or _, without the @' }),
+  Take_Down: checkbox_field({ label: 'Also take down everything it wrote', hint: 'This cannot be undone.' }),
+});
+const Stop_Page = form_page('Stop_Part', {
+  form: Stop_Form,
+  title: 'Stop an account',
+  heading: 'h2',
+  submit_label: 'Stop the account',
+  act: (v) => app.act('/api/account/stop', Stop_Account, Stop_Account.make({ ...v })),
+  after: () => '',
+});
+
+const Allow_Page = form_page('Allow_Part', {
+  form: form('Allow_Form', { Name: text_field(Name, { label: 'Account to let back in', autocomplete: 'off', says: 'Account to let back in: 3 to 20 small letters, digits or _, without the @' }) }),
+  title: 'Let an account back in',
+  heading: 'h2',
+  submit_label: 'Let it back in',
+  act: (v) => app.act('/api/account/allow', Allow_Account, Allow_Account.make({ ...v })),
+  after: () => '',
+});
+
 const Account_Page = component('Account_Page', {
   props: Account_Props,
   state: Nothing,
@@ -113,6 +135,8 @@ const Account_Page = component('Account_Page', {
     h(Display_Page, {}),
     app.site.Features.includes('Social') ? h(About_Page, p) : null,
     h(Password_Page, {}),
+    app.me.Admin ? h(Stop_Page, {}) : null,
+    app.me.Admin ? h(Allow_Page, {}) : null,
     h(Delete_Page, {})),
 });
 

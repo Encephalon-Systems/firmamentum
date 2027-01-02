@@ -42,6 +42,19 @@ export function install(o) {
   });
   /** The comments of THREAD, oldest first. @param {string} thread */
   const thread_of = (thread) => all.all().filter((c) => c.Thread === thread).sort((a, b) => a.Id - b.Id);
+  /**
+   * Forget those of LIST, a full thread, that were taken down and that
+   * nothing still there answers: they hold places for nobody.
+   * @param {any[]} list
+   */
+  const clear_out = (list) => {
+    const by_id = new Map(list.map((c) => [c.Id, c]));
+    const needed = new Set();
+    for (const c of list) {
+      for (let at = c.Deleted ? undefined : c; at && !needed.has(at.Id); at = by_id.get(at.Parent)) needed.add(at.Id);
+    }
+    all.remove_all(list.filter((c) => !needed.has(c.Id)).map((c) => c.Id));
+  };
   /** How much text is in LIST. @param {any[]} list */
   const text_in = (list) => list.reduce((n, c) => n + c.Text.length, 0);
   /** Comment ID, and whether ME may change it. @param {any} ctx @param {number} id */
@@ -73,7 +86,11 @@ export function install(o) {
       if (!p || p.Thread !== v.Thread) return refused('That comment is gone.');
       if (depth(p) >= DEEPEST) parent = p.Parent;   //  deeper than that, a reply goes beside its parent
     }
-    const list = thread_of(v.Thread);
+    let list = thread_of(v.Thread);
+    if (list.length >= THREAD_MOST) {
+      clear_out(list);
+      list = thread_of(v.Thread);
+    }
     if (list.length >= THREAD_MOST || text_in(list) + v.Text.length > THREAD_TEXT_MOST) return refused('This page has as many comments as it can hold.');
     often(me.Name);
     const id = all.next_id();

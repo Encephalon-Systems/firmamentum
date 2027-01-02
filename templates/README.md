@@ -73,6 +73,11 @@ It asks for a password and makes the account. For a name that has an account
 already, it changes the password and signs it out everywhere, so this is also
 how an admin gets back in after forgetting one. Start the site again after it.
 
+An admin's own account page has two more parts: one stops an account (it is
+signed out and cannot sign in) and can take down everything it wrote; the
+other lets it back in. Names are shown with an @ beside whatever each person
+chose to be called, since two people may choose the same.
+
 ### Comments on your own pages
 
 Two lines give any page of the site comments: the section where they go,
@@ -96,7 +101,9 @@ digits and `. _ / -`. Each name has its own comments.
 - Keep the `Host` as `127.0.0.1` so only the web server in front reaches it.
 - **Back up the `data/` folder.** It is the whole site: accounts, posts,
   letters. It is never served. Its files are JSON, written whole and safely
-  after each change.
+  after each change. **Keep the copies outside the site's folder**, which is
+  what the server shows the world. (It serves no `.json` file from there, but
+  would serve a copy given another ending it knows, such as `.txt`.)
 - Set `Server.Behind_Proxy` to `true`. The limits on requests and sign-in
   tries count by visitor's address, and behind a web server that address is
   in the `X-Forwarded-For` header. Without the setting all visitors share one
@@ -114,8 +121,10 @@ digits and `. _ / -`. Each name has its own comments.
 
 - **Passwords** are kept only as scrypt hashes, each with its own salt, and
   compared in constant time. Signing in to a name that does not exist takes
-  as long as to one that does. Five wrong passwords make a name wait a
-  quarter of an hour, and thirty from one address do the same for it.
+  as long as to one that does. Five wrong passwords for a name from one
+  address make that address wait a quarter of an hour for it. So do thirty
+  from one address for any names, and a hundred for one name from anywhere.
+  A whole IPv6 network counts as one address.
   Someone already signed in gets five tries too, at changing the password or
   deleting the account. One address may make fifty accounts a day.
 - **Sessions** are random, sent as a cookie that page scripts cannot read
@@ -128,7 +137,7 @@ digits and `. _ / -`. Each name has its own comments.
   every field, every length, every number. The page draws text only as
   text, so no one can put a script into a comment.
 - **Files**: only the site's own files and the page code are served. Never
-  `site.json`, `data/`, the server's code, a hidden file, or anything
+  a `.json` file, `data/`, the server's code, a hidden file, or anything
   outside the folder.
 - **Floods**: a body over 256 KB, a request slower than 15 seconds, or more
   than 600 requests a minute from one address is refused. Each account may

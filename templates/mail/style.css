@@ -50,6 +50,8 @@ form { display: grid; gap: .9rem; margin: 1rem 0; }
   font: inherit; color: inherit; background: var(--paper); border: 1px solid var(--line); border-radius: 4px; padding: .45rem .6rem;
 }
 .field textarea { min-height: 6rem; resize: vertical; }
+.field:has(input[type=checkbox]) { grid-template-columns: auto 1fr; align-items: center; gap: .25rem .5rem; }
+.field:has(input[type=checkbox]) > p { grid-column: 1 / -1; }
 .field-hint { margin: 0; font-size: .9rem; color: var(--quiet); }
 .field-error, .problem { margin: 0; color: var(--danger); font-weight: 600; }
 .field.invalid input, .field.invalid textarea, .field.invalid select { border-color: var(--danger); }

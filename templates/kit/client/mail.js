@@ -5,7 +5,7 @@
 import { component, h, record, form, text_field, string_type, Boolean } from '../firmamentum/index.js';
 import { Box, Letter, New_Letter, Which, Recipients, Subject, Mail_Text, Name, Nothing } from '../shared/types.js';
 import { app } from './shell.js';
-import { form_page, ago, pager, paragraphs } from './parts.js';
+import { form_page, ago, who, pager, paragraphs } from './parts.js';
 
 const Problem_Text = string_type('Mail_Problem', { max: 300 });
 
@@ -28,7 +28,7 @@ const Box_Page = component('Box_Page', {
         h('thead', null, h('tr', null,
           h('th', { scope: 'col' }, b.Folder === 'Inbox' ? 'From' : 'To'), h('th', { scope: 'col' }, 'Subject'), h('th', { scope: 'col' }, 'Sent'))),
         h('tbody', null, b.Letters.map((l) => h('tr', { key: l.Id, class: l.Read ? 'read' : 'unread' },
-          h('td', null, b.Folder === 'Inbox' ? l.From_Display : l.To.join(', ')),
+          h('td', null, ...(b.Folder === 'Inbox' ? who(l.From_Display, l.From) : [l.To.join(', ')])),
           h('td', null, app.link('Letter', { Id: l.Id }, l.Subject === '' ? '(no subject)' : l.Subject), l.Read ? null : h('span', { class: 'new' }, ' new')),
           h('td', null, ago(l.Sent)))))),
       pager(b.Page, b.Pages, (n) => app.link('Mailbox', { Folder: b.Folder, Page: n }, n < b.Page ? 'Newer' : 'Older')));
@@ -54,7 +54,7 @@ const Letter_Page = component('Letter_Page', {
       h('p', { class: 'crumbs' }, app.link('Mailbox', { Folder: 'Inbox', Page: 1 }, 'Inbox')),
       h('h1', null, l.Subject === '' ? '(no subject)' : l.Subject),
       h('dl', { class: 'head' },
-        h('dt', null, 'From'), h('dd', null, l.From === '' ? l.From_Display : `${l.From_Display} (${l.From})`),
+        h('dt', null, 'From'), h('dd', null, l.From === '' ? l.From_Display : `${l.From_Display} @${l.From}`),
         h('dt', null, 'To'), h('dd', null, l.To.join(', ')),
         h('dt', null, 'Sent'), h('dd', null, ago(l.Sent))),
       h('div', { class: 'text' }, ...paragraphs(p.Letter.Text)),

@@ -113,6 +113,7 @@ const scenarios = {
       await press('Post the comment');
       await sees('1 comment');
       await sees('The first comment.');
+      await sees('Ann Tester @ann_t');
     }) &&
     await step('reply to it', async () => {
       await press('Reply');

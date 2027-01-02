@@ -1,6 +1,6 @@
 // What the features share.
 
-import { Outcome } from '../../shared/types.js';
+import { Outcome, Chosen_Display } from '../../shared/types.js';
 import { Refusal } from '../http.mjs';
 
 export const done = Outcome.make({ Ok: true, Problem: '' });
@@ -14,9 +14,9 @@ export function display_of(accounts, name) {
   return account ? shown_name(account) : 'Someone who left';
 }
 
-/** What ACCOUNT is called: its display name, or its own name if that is only spaces (a link needs some text). @param {any} account */
+/** What ACCOUNT is called: its display name, or its own name if that is one nobody may choose now (blank, or misleading). @param {any} account */
 export function shown_name(account) {
-  return account.Display.trim() === '' ? account.Name : account.Display;
+  return Chosen_Display.valid(account.Display) ? account.Display : account.Name;
 }
 
 /** Whether TEXT is more than MOST characters, counted as its type counts them: an emoji is one. @param {string} text @param {number} most */

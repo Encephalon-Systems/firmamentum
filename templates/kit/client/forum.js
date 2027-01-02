@@ -7,7 +7,7 @@ import {
   Topic_Title, Forum_Text,
 } from '../shared/types.js';
 import { app } from './shell.js';
-import { form_page, ago, pager, paragraphs, acting } from './parts.js';
+import { form_page, ago, who, pager, paragraphs, acting } from './parts.js';
 
 const Problem_Text = string_type('Forum_Problem', { max: 300 });
 
@@ -59,7 +59,7 @@ const Category_Page = component('Category_Page', {
           h('thead', null, h('tr', null, h('th', { scope: 'col' }, 'Topic'), h('th', { scope: 'col' }, 'Replies'), h('th', { scope: 'col' }, 'Last'))),
           h('tbody', null, p.Page.Topics.map((t) => h('tr', { key: t.Id },
             h('td', null, app.link('Topic', { Id: t.Id, Page: 1 }, t.Title), t.Locked ? h('span', { class: 'locked' }, ' (locked)') : null,
-              h('br'), h('small', null, `by ${t.Display}`)),
+              h('br'), h('small', null, `by ${t.Display}${t.Author === '' ? '' : ` @${t.Author}`}`)),
             h('td', null, String(t.Replies)),
             h('td', null, ago(t.Last)))))),
       pager(p.Page.Page, p.Page.Pages, (n) => app.link('Category', { Key: c.Key, Page: n }, n < p.Page.Page ? 'Newer' : 'Older')),
@@ -110,7 +110,7 @@ const Topic_View = component('Topic_View', {
       s.Problem !== '' ? h('p', { class: 'problem', role: 'alert' }, s.Problem) : null,
       h('ol', { class: 'posts' }, p.Page.Replies.map((r) => h('li', { key: r.Id, class: 'post', id: `post-${r.Id}` },
         r.Deleted ? h('p', { class: 'gone' }, 'This post was taken down.') : h('article', null,
-          h('header', null, h('strong', null, r.Display), ' ', ago(r.Posted), r.Edited ? h('span', { class: 'edited' }, ' (edited)') : null),
+          h('header', null, ...who(r.Display, r.Author), ' ', ago(r.Posted), r.Edited ? h('span', { class: 'edited' }, ' (edited)') : null),
           s.Editing === r.Id
             ? Edit_Form.view(s.Edit, {
               edit: (/** @type {any} */ e) => send('Edit_Edit', e),

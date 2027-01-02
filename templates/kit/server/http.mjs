@@ -8,7 +8,8 @@
 //   over 500 characters;
 // - more than 600 requests a minute from one address;
 // - any file not on the list of kinds, in a hidden folder, in the data
-//   folder, or site.json itself (its settings are the server's).
+//   folder, or any JSON at all: site.json is the server's, and a copy of
+//   the data folder put beside it under another name is everyone's secrets.
 // Every request body is read into its type before a handler sees it.
 
 import { createServer } from 'node:http';
@@ -29,7 +30,7 @@ export class Refusal extends Error {
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg',
+  '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.ico': 'image/x-icon', '.svg': 'image/svg+xml',
 };
 
@@ -94,13 +95,14 @@ export function make_server(o) {
   };
 
   const server = createServer(async (req, res) => {
-    const ip = visitor_of(req, o.behind_proxy === true);
+    const address = visitor_of(req, o.behind_proxy === true);
+    const ip = home_of(address, 4);
     const t = Date.now();
     let c = counts.get(ip);
     if (!c || c.until <= t) c = { count: 0, until: t + 60_000 };
     c.count++;
     counts.set(ip, c);
-    if (counts.size > 50_000) counts.clear();
+    drop_oldest(counts, 50_000);
     if (c.count > PER_MINUTE) {
       res.writeHead(429, { ...headers, 'Retry-After': '60' }).end();
       return;
@@ -113,9 +115,10 @@ export function make_server(o) {
       return;
     }
     try {
-      if (url.pathname.startsWith('/api/')) await api(req, res, url, ip);
+      if (url.pathname.startsWith('/api/')) await api(req, res, url, ip, home_of(address, 3));
       else await file(req, res, url.pathname);
     } catch (e) {
+      if (e?.code === 'ECONNRESET' && !req.complete) return;   //  the visitor broke off: nothing went wrong here, and nobody is there to answer
       log(`${req.method} ${url.pathname}: ${e && e.stack || e}`);
       if (!res.headersSent) send_json(res, 500, Outcome.make({ Ok: false, Problem: 'Something went wrong on the server.' }));
       else res.end();
@@ -124,8 +127,8 @@ export function make_server(o) {
   server.requestTimeout = 15_000;
   server.headersTimeout = 10_000;
 
-  /** @param {import('node:http').IncomingMessage} req @param {import('node:http').ServerResponse} res @param {URL} url @param {string} ip */
-  async function api(req, res, url, ip) {
+  /** @param {import('node:http').IncomingMessage} req @param {import('node:http').ServerResponse} res @param {URL} url @param {string} ip @param {string} network */
+  async function api(req, res, url, ip, network) {
     const route = o.api.routes.get(url.pathname);
     if (!route) return send_json(res, 404, Outcome.make({ Ok: false, Problem: 'There is no such thing here.' }));
     if (req.method !== route.method) return send_json(res, 405, Outcome.make({ Ok: false, Problem: 'Not that way.' }), { Allow: route.method });
@@ -139,7 +142,8 @@ export function make_server(o) {
     /** @type {string[]} */
     const set_cookie = [];
     const ctx = {
-      ip,
+      ip,        //  who to count: one home, however many addresses it has
+      network,   //  the same, wider: what a provider may give one customer
       token,
       me: o.accounts.from_cookie(token),
       query,
@@ -211,7 +215,7 @@ export function make_server(o) {
       folder = kit_folder;
       // Only what pages run: never the server's own code.
       if (!/^\/(client|shared|firmamentum)\//.test(rest)) return not_found(res);
-    } else if (first === 'data' || first === 'kit' || (first === 'site.json' && parts.length === 1)) {
+    } else if (first === 'data' || first === 'kit') {
       return not_found(res);
     }
     const type = TYPES[/** @type {keyof typeof TYPES} */ (extname(rest).toLowerCase())];
@@ -249,6 +253,33 @@ function visitor_of(req, behind_proxy) {
   if (!behind_proxy) return own;
   const last = String(req.headers['x-forwarded-for'] ?? '').split(',').pop()?.trim() ?? '';
   return isIP(last) ? last : own;
+}
+
+/**
+ * ADDRESS as one to count by. An IPv6 home has more addresses than could
+ * ever be counted, all with the same beginning: its first GROUPS groups of
+ * sixteen bits (4 are one home's network; 3, the most one customer is
+ * usually given). An IPv4 address is itself, also when written as IPv6.
+ * @param {string} address @param {number} groups
+ */
+export function home_of(address, groups) {
+  const plain = address.split('%')[0];
+  if (isIP(plain) !== 6) return address;
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(plain);
+  if (mapped) return mapped[1];
+  const [front, back] = new URL(`http://[${plain}]/`).hostname.slice(1, -1).split('::');   //  written the one shortest way
+  const first = front === '' ? [] : front.split(':');
+  const last = back === undefined || back === '' ? [] : back.split(':');
+  const all = back === undefined ? first : [...first, ...Array(8 - first.length - last.length).fill('0'), ...last];
+  return `${all.slice(0, groups).join(':')}::/${groups * 16}`;
+}
+
+/** Keep MAP to MOST entries, dropping those put in first. @param {Map<any, any>} map @param {number} most */
+export function drop_oldest(map, most) {
+  for (const k of map.keys()) {
+    if (map.size <= most) return;
+    map.delete(k);
+  }
 }
 
 /** The body's bytes, or null past the limit. @param {import('node:http').IncomingMessage} req */

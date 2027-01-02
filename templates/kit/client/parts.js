@@ -113,6 +113,13 @@ export function form_page(name, o) {
   return c;
 }
 
+/**
+ * Whose something is: the name they chose, then the one that is theirs
+ * alone (two people may choose the same). NAME is '' once they have left.
+ * @param {string} display @param {string} name
+ */
+export const who = (display, name) => [h('strong', null, display), name === '' ? null : h('small', { class: 'handle' }, ` @${name}`)];
+
 /** "5 minutes ago", as a <time> whose title is the date. @param {any} t */
 export function ago(t) {
   const now = clock();

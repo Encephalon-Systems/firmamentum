@@ -132,8 +132,8 @@ export function install(o) {
     return done;
   });
 
-  o.accounts.when_gone((name) => {
+  o.accounts.when_gone((name, taken_down) => {
     replies.put_all(replies.all().filter((r) => r.Author === name).map((r) => Stored_Reply.with(r, { Author: '', Text: '', Deleted: true })));
-    topics.put_all(topics.all().filter((t) => t.Author === name).map((t) => Stored_Topic.with(t, { Author: '' })));
+    topics.put_all(topics.all().filter((t) => t.Author === name).map((t) => Stored_Topic.with(t, { Author: '', ...(taken_down ? { Title: 'This topic was taken down' } : {}) })));
   });
 }
